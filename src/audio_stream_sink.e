@@ -9,6 +9,9 @@ class
 
 inherit
 	AUDIO_SINK
+		redefine
+			has_play_position, played_frames
+		end
 
 create
 	make
@@ -65,6 +68,21 @@ feature -- Status
 	buffered_frames: INTEGER
 		do
 			Result := (stream.buffer_size - stream.available_frames).max (0)
+		end
+
+feature -- Play position
+
+	has_play_position: BOOLEAN
+			-- True when the stream's backend has a position clock.
+		do
+			Result := stream.is_valid and then stream.has_play_position
+		end
+
+	played_frames: INTEGER_64
+			-- The backend's own count of frames played (see
+			-- {AUDIO_STREAM}.played_frames for what latency it includes).
+		do
+			Result := stream.played_frames
 		end
 
 feature -- Operations

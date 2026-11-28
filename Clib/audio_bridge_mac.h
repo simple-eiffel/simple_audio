@@ -12,6 +12,10 @@
  * - Peak level: Core Audio has no per-device meter, so it reads 0.
  * - Volume and mute: answer 0 on a device with no such control, such as HDMI.
  * - Reset drops the ring; up to about 60 ms already queued is still heard.
+ * - Any sample rate is accepted: AudioQueue converts to the device's rate.
+ * - Play position: AudioQueueGetCurrentTime, the queue's sample time. It runs
+ *   while the stream is started, silence included, and excludes the device's
+ *   own output latency. Render streams only.
  *
  * The queue's thread is created with every signal blocked, so the Eiffel
  * runtime's handler never runs on a thread it does not know.
@@ -213,6 +217,9 @@ typedef struct {
     UInt32 chunk_bytes;
     int is_render;
     int is_started;
+    long long played_before;     /* frames played before the last stop or reset */
+    long long raw_base;          /* queue sample time at the last reset */
+    long long last_played;       /* never reads backwards */
 } AudioStream;
 
 static void audio_ring_take(AudioStream* s, unsigned char* out, UInt32 frames) {
@@ -269,6 +276,34 @@ static void audio_input_callback(void* user, AudioQueueRef q, AudioQueueBufferRe
 }
 
 static void audio_stream_destroy(void* stream_ptr);
+
+/* The queue's sample time in frames, or -1 when it has none (not running). */
+static long long audio_stream_clock_frames(AudioStream* s) {
+    AudioTimeStamp stamp;
+    if (!s || !s->queue || !s->is_render || !s->is_started) return -1;
+    memset(&stamp, 0, sizeof(stamp));
+    if (AudioQueueGetCurrentTime(s->queue, NULL, &stamp, NULL) != noErr) return -1;
+    if (!(stamp.mFlags & kAudioTimeStampSampleTimeValid) || stamp.mSampleTime < 0.0) return -1;
+    return (long long) stamp.mSampleTime;
+}
+
+static int audio_stream_has_play_position(void* stream_ptr) {
+    AudioStream* s = (AudioStream*) stream_ptr;
+    return (s && s->queue && s->is_render) ? 1 : 0;
+}
+
+/* Frames played since the stream was created, counted across stops and resets. */
+static long long audio_stream_get_played_frames(void* stream_ptr) {
+    AudioStream* s = (AudioStream*) stream_ptr;
+    long long now, result;
+    if (!s) return 0;
+    now = audio_stream_clock_frames(s);
+    if (now < 0) return s->last_played;
+    result = s->played_before + (now > s->raw_base ? now - s->raw_base : 0);
+    if (result < s->last_played) result = s->last_played;
+    s->last_played = result;
+    return result;
+}
 
 static void* audio_stream_create(void* device_ptr, int is_render, int sample_rate, int channels, int bits_per_sample) {
     AudioMacDevice* d = (AudioMacDevice*) device_ptr;
@@ -353,13 +388,19 @@ static int audio_stream_start(void* stream_ptr) {
 static int audio_stream_stop(void* stream_ptr) {
     AudioStream* s = (AudioStream*) stream_ptr;
     if (!s || !s->queue || !s->is_started) return 0;
+    s->played_before = audio_stream_get_played_frames(s);
     s->is_started = 0;
+    s->raw_base = 0;   /* the queue's timeline starts again at its next start */
     return AudioQueueStop(s->queue, true) == noErr ? 1 : 0;
 }
 
 static int audio_stream_reset(void* stream_ptr) {
     AudioStream* s = (AudioStream*) stream_ptr;
+    long long now;
     if (!s || !s->queue) return 0;
+    now = audio_stream_clock_frames(s);
+    s->played_before = audio_stream_get_played_frames(s);
+    s->raw_base = now < 0 ? 0 : now;
     pthread_mutex_lock(&s->lock);
     s->head = 0;
     s->count = 0;

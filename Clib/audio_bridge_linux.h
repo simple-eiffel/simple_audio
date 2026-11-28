@@ -15,6 +15,10 @@
  * Differences from Windows:
  * - Peak level: PulseAudio has no per-device meter here, so it reads 0.
  * - Reset drops the ring and flushes the server, so little is still heard.
+ * - Any sample rate is accepted: the server resamples to the device's rate.
+ * - Play position: pa_stream_get_time, the playback time of the sample being
+ *   played, which the server latency-compensates. It runs while the stream is
+ *   started, silence included. Render streams only.
  *
  * The main loop's thread starts with every signal blocked, so the Eiffel
  * runtime's handler never runs on a thread it does not know.
@@ -418,6 +422,9 @@ typedef struct {
     int bits;
     int is_render;
     int is_started;
+    long long played_before;     /* frames played before the last reset */
+    long long raw_base;          /* frames the server clock read at the last reset */
+    long long last_played;       /* never reads backwards */
 } AudioStream;
 
 static void audio_ring_take(AudioStream* s, unsigned char* out, uint32_t frames) {
@@ -498,6 +505,37 @@ static void audio_stream_done(pa_stream* p, int success, void* user) {
 
 static void audio_stream_destroy(void* stream_ptr);
 
+/* Frames of the server's stream clock, or -1 when it has no timing yet. The
+   caller holds no lock. */
+static long long audio_stream_clock_frames(AudioStream* s) {
+    pa_usec_t usec = 0;
+    int status;
+    if (!s || !s->stream || !s->is_render) return -1;
+    pa_threaded_mainloop_lock(g_audio_loop);
+    status = pa_stream_get_time(s->stream, &usec);
+    pa_threaded_mainloop_unlock(g_audio_loop);
+    if (status < 0) return -1;
+    return (long long) ((double) usec / 1.0e6 * (double) s->sample_rate);
+}
+
+static int audio_stream_has_play_position(void* stream_ptr) {
+    AudioStream* s = (AudioStream*) stream_ptr;
+    return (s && s->stream && s->is_render) ? 1 : 0;
+}
+
+/* Frames played since the stream was created, counted across resets. */
+static long long audio_stream_get_played_frames(void* stream_ptr) {
+    AudioStream* s = (AudioStream*) stream_ptr;
+    long long now, result;
+    if (!s) return 0;
+    now = audio_stream_clock_frames(s);
+    if (now < 0) return s->last_played;
+    result = s->played_before + (now > s->raw_base ? now - s->raw_base : 0);
+    if (result < s->last_played) result = s->last_played;
+    s->last_played = result;
+    return result;
+}
+
 static void* audio_stream_create(void* device_ptr, int is_render, int sample_rate, int channels, int bits_per_sample) {
     AudioLinuxDevice* d = (AudioLinuxDevice*) device_ptr;
     AudioStream* s;
@@ -547,6 +585,7 @@ static void* audio_stream_create(void* device_ptr, int is_render, int sample_rat
     pa_stream_set_state_callback(s->stream, audio_stream_state, s);
     if (is_render) {
         pa_stream_set_write_callback(s->stream, audio_stream_writable, s);
+        flags = (pa_stream_flags_t) (flags | PA_STREAM_INTERPOLATE_TIMING | PA_STREAM_AUTO_TIMING_UPDATE);
         connected = pa_stream_connect_playback(s->stream, d->name, &attr, flags, NULL, NULL);
     } else {
         pa_stream_set_read_callback(s->stream, audio_stream_readable, s);
@@ -607,8 +646,10 @@ static int audio_stream_stop(void* stream_ptr) {
 static int audio_stream_reset(void* stream_ptr) {
     AudioStream* s = (AudioStream*) stream_ptr;
     int done = 0;
+    long long now;
 
     if (!s || !s->stream) return 0;
+    s->played_before = audio_stream_get_played_frames(s);
     pthread_mutex_lock(&s->lock);
     s->head = 0;
     s->count = 0;
@@ -616,6 +657,8 @@ static int audio_stream_reset(void* stream_ptr) {
     pa_threaded_mainloop_lock(g_audio_loop);
     audio_finish(pa_stream_flush(s->stream, audio_stream_done, &done));
     pa_threaded_mainloop_unlock(g_audio_loop);
+    now = audio_stream_clock_frames(s);
+    s->raw_base = now < 0 ? s->raw_base : now;
     return 1;
 }
 

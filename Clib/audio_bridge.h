@@ -70,6 +70,7 @@ DEFINE_GUID(IID_IAudioClient_Local, 0x1CB9AD4C, 0xDBFA, 0x4c32, 0xB1, 0x78, 0xC2
 DEFINE_GUID(IID_IAudioRenderClient_Local, 0xF294ACFC, 0x3146, 0x4483, 0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2);
 DEFINE_GUID(IID_IAudioCaptureClient_Local, 0xC8ADBD64, 0xE71E, 0x48a0, 0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17);
 DEFINE_GUID(IID_IAudioEndpointVolume_Local, 0x5CDF2C82, 0x841E, 0x4546, 0x97, 0x22, 0x0C, 0xF7, 0x40, 0x78, 0x22, 0x9A);
+DEFINE_GUID(IID_IAudioClock_Local, 0xCD63314F, 0x3FBA, 0x4a1b, 0x81, 0x2C, 0xEF, 0x96, 0x35, 0x87, 0x28, 0xE7);
 DEFINE_GUID(IID_IAudioMeterInformation_Local, 0xC02216F6, 0x8C67, 0x4B5B, 0x9D, 0x00, 0xD0, 0x08, 0xE7, 0x3E, 0x00, 0x64);
 
 /* Device flow direction */
@@ -370,12 +371,25 @@ static float audio_get_device_peak_level(void* device_ptr) {
  * AUDIO STREAM
  * ================================================================ */
 
+/* Shared-mode conversion flags (audioclient.h, Windows 7): ISE builds C with an
+   older WINVER, so name them here when the header hid them. */
+#ifndef AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+#define AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM 0x80000000
+#endif
+#ifndef AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+#define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000
+#endif
+
 /* Audio stream structure */
 typedef struct {
     IMMDevice* device;
     IAudioClient* client;
     IAudioRenderClient* render;
     IAudioCaptureClient* capture;
+    IAudioClock* clock;          /* the engine's position of this stream (render only) */
+    UINT64 clock_frequency;      /* position units per second */
+    double clock_base;           /* frames the clock read at the last reset */
+    long long played_before;     /* frames played before the last reset */
     WAVEFORMATEX* format;
     UINT32 buffer_frames;
     int is_render;
@@ -427,7 +441,7 @@ static void* audio_stream_create(void* device_ptr, int is_render, int sample_rat
     hr = stream->client->lpVtbl->Initialize(
         stream->client,
         AUDCLNT_SHAREMODE_SHARED,
-        0,
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
         duration,
         0,
         format,
@@ -445,6 +459,15 @@ static void* audio_stream_create(void* device_ptr, int is_render, int sample_rat
             &IID_IAudioRenderClient_Local,
             (void**)&stream->render
         );
+        /* The clock is optional: without it the stream plays, and reports no position. */
+        if (SUCCEEDED(hr) && SUCCEEDED(stream->client->lpVtbl->GetService(
+                stream->client, &IID_IAudioClock_Local, (void**)&stream->clock))) {
+            if (FAILED(stream->clock->lpVtbl->GetFrequency(stream->clock, &stream->clock_frequency))
+                || stream->clock_frequency == 0) {
+                stream->clock->lpVtbl->Release(stream->clock);
+                stream->clock = NULL;
+            }
+        }
     } else {
         hr = stream->client->lpVtbl->GetService(
             stream->client,
@@ -458,6 +481,9 @@ static void* audio_stream_create(void* device_ptr, int is_render, int sample_rat
     return stream;
 
 error:
+    if (stream->clock) stream->clock->lpVtbl->Release(stream->clock);
+    if (stream->render) stream->render->lpVtbl->Release(stream->render);
+    if (stream->capture) stream->capture->lpVtbl->Release(stream->capture);
     if (stream->client) stream->client->lpVtbl->Release(stream->client);
     if (stream->device) stream->device->lpVtbl->Release(stream->device);
     free(format);
@@ -495,6 +521,34 @@ static int audio_stream_stop(void* stream_ptr) {
     return 0;
 }
 
+/* Frames the clock has counted, in the stream's own rate; -1 with no clock. */
+static double audio_stream_clock_frames(AudioStream* stream) {
+    UINT64 position = 0;
+    if (!stream || !stream->clock || !stream->format) return -1.0;
+    if (FAILED(stream->clock->lpVtbl->GetPosition(stream->clock, &position, NULL))) return -1.0;
+    return (double)position / (double)stream->clock_frequency * (double)stream->format->nSamplesPerSec;
+}
+
+/* Frames of a render stream the audio engine has played since the stream was
+   created (counted across resets). It runs while the stream is started, silence
+   included. The engine's position excludes what the endpoint and its driver add
+   after the engine (output latency): the speaker is a little behind it. */
+static long long audio_stream_get_played_frames(void* stream_ptr) {
+    AudioStream* stream = (AudioStream*)stream_ptr;
+    double now;
+    if (!stream) return 0;
+    now = audio_stream_clock_frames(stream);
+    if (now < 0.0) return stream->played_before;
+    now -= stream->clock_base;
+    if (now < 0.0) now = 0.0;
+    return stream->played_before + (long long)now;
+}
+
+static int audio_stream_has_play_position(void* stream_ptr) {
+    AudioStream* stream = (AudioStream*)stream_ptr;
+    return (stream && stream->clock) ? 1 : 0;
+}
+
 /* Throw away what the stream holds (scan 21, for a seek): stop, reset the
    client's buffer, start again if it was running. 1 when it was reset. */
 static int audio_stream_reset(void* stream_ptr) {
@@ -503,12 +557,17 @@ static int audio_stream_reset(void* stream_ptr) {
     HRESULT hr;
 
     if (!stream || !stream->client) return 0;
+    stream->played_before = audio_stream_get_played_frames(stream);
     was_started = stream->is_started;
     if (was_started) {
         stream->client->lpVtbl->Stop(stream->client);
         stream->is_started = 0;
     }
     hr = stream->client->lpVtbl->Reset(stream->client);
+    {   /* the clock may or may not restart at zero: count from wherever it reads now */
+        double now = audio_stream_clock_frames(stream);
+        stream->clock_base = now < 0.0 ? 0.0 : now;
+    }
     if (was_started && SUCCEEDED(stream->client->lpVtbl->Start(stream->client))) stream->is_started = 1;
     return SUCCEEDED(hr) ? 1 : 0;
 }
@@ -610,6 +669,7 @@ static void audio_stream_destroy(void* stream_ptr) {
         stream->client->lpVtbl->Stop(stream->client);
     }
 
+    if (stream->clock) stream->clock->lpVtbl->Release(stream->clock);
     if (stream->render) stream->render->lpVtbl->Release(stream->render);
     if (stream->capture) stream->capture->lpVtbl->Release(stream->capture);
     if (stream->client) stream->client->lpVtbl->Release(stream->client);

@@ -2,6 +2,49 @@
 
 All notable changes to simple_audio.
 
+## 1.2.0 - 2026-11-28
+
+Closes the five simple_audio gaps the simple_drums spikes found (S2 stems, S4
+beats, S5 video). Only additions: `contract_diff.py` lists no changed existing
+feature.
+
+### Added
+- **Float decode.** `AUDIO_FLOAT_DECODER` (`open`, `read_float_chunk`, `seek`,
+  `close`, the same chunked, seekable shape as `AUDIO_DECODER`) returns
+  `AUDIO_FLOAT_BUFFER`: interleaved REAL_32 at the file's own rate and channel
+  count. Windows asks Media Foundation for `MFAudioFormat_Float`, macOS sets a
+  float client format on ExtAudioFile, Linux reads `drwav`/`drmp3` f32.
+- **End or error.** `AUDIO_DECODER` and `AUDIO_FLOAT_DECODER` gain
+  `is_end_of_stream` and `has_error` beside `last_error`; `read_chunk` still
+  returns Void for both. `is_at_end` is kept. A WAV that stops short of its
+  header's data size is now an error on all three backends, read from the
+  header (`Clib/audio_wav_declared.h`), because Media Foundation and dr_wav
+  both size a cut file by what is there and report a clean end. MP3 has no
+  such check.
+- **Float WAV writer.** `AUDIO_FLOAT_BUFFER.save_to_wav` writes IEEE float
+  (format tag 3, 32 bits, `fact` chunk); more than two channels use
+  WAVE_FORMAT_EXTENSIBLE with the float sub-format. Nothing is clamped (a
+  sample of 1.5 is kept). `AUDIO_BUFFER.save_to_wav` (16-bit) is unchanged.
+- **Play position.** `AUDIO_STREAM.has_play_position` and `played_frames`,
+  `AUDIO_SINK.has_play_position` (default False) and `played_frames`, with
+  `AUDIO_STREAM_SINK` effecting both. Windows: `IAudioClock::GetPosition`.
+  Linux: `pa_stream_get_time`. macOS: `AudioQueueGetCurrentTime`. Latency is
+  documented on `AUDIO_STREAM.played_frames`.
+- **Caller's rate.** On Windows the shared-mode stream is initialized with
+  `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY`,
+  so `create_output_stream` accepts 44.1 kHz on a 48 kHz device (it returned
+  Void before). PulseAudio and AudioQueue already converted.
+- Tests: `test_float_decode_round_trip`, `test_float_wav_keeps_samples_over_one`,
+  `test_end_of_stream_is_not_an_error`, `test_play_position_advances_while_playing`,
+  `test_stream_opens_at_the_callers_rate`. The two device tests print SKIPPED
+  and pass when there is no output device. Generated audio goes to
+  `SIMPLE_AUDIO_TEST_DIR`, else the temporary folder, never the repository.
+
+### Changed
+- The decoder's and the stream's waiting C calls (`audio_mf_open`, `read`,
+  `seek`; stream create, start, stop, reset) are marked `C blocking`.
+- 27 pass (22 before) on Windows and on Linux (WSL).
+
 ## 1.1.2 - 2026-10-26
 
 ### Changed

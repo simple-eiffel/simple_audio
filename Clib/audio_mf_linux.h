@@ -28,6 +28,7 @@
 #define DR_WAV_IMPLEMENTATION
 #include "dr_mp3.h"
 #include "dr_wav.h"
+#include "audio_wav_declared.h"
 
 typedef long long LONGLONG;
 
@@ -37,20 +38,25 @@ typedef struct {
     drmp3 mp3;
     int rate;
     int channels;
+    int is_float;                /* 32-bit float samples, else 16-bit integer */
+    unsigned long long total;    /* frames the file says it holds (WAV: truncation shows as an error) */
     unsigned long long cursor;   /* next frame */
 } audio_mf_decoder;
 
-static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, LONGLONG* l_duration) {
+static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, LONGLONG* l_duration, int l_float) {
     const char* path = (const char*) l_path;
     audio_mf_decoder* d = (audio_mf_decoder*) calloc(1, sizeof(audio_mf_decoder));
     unsigned long long frames;
 
     if (!d) return NULL;
+    d->is_float = l_float ? 1 : 0;
     if (drwav_init_file(&d->wav, path, NULL)) {
         d->is_wav = 1;
         d->rate = (int) d->wav.sampleRate;
         d->channels = (int) d->wav.channels;
         frames = d->wav.totalPCMFrameCount;
+        d->total = audio_wav_declared_frames(path);   /* the header's promise: a cut file is an error */
+        if (d->total == 0) d->total = frames;
     } else if (drmp3_init_file(&d->mp3, path, NULL)) {
         d->rate = (int) d->mp3.sampleRate;
         d->channels = (int) d->mp3.channels;
@@ -65,21 +71,26 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
     return d;
 }
 
-/* 1 with `*l_got' bytes, 0 at the end of the file, -1 on an error. */
+/* 1 with `*l_got' bytes, 0 at the end of the file, -1 on an error. A WAV that
+   stops before the frames its header promises is an error (a truncated file),
+   not an end. */
 static int audio_mf_read(void* l_handle, unsigned char* l_out, int l_cap, int* l_got) {
     audio_mf_decoder* d = (audio_mf_decoder*) l_handle;
-    unsigned long long want = (unsigned long long) l_cap / (unsigned long long) (d->channels * 2);
+    int sample_bytes = d->is_float ? 4 : 2;
+    unsigned long long want = (unsigned long long) l_cap / (unsigned long long) (d->channels * sample_bytes);
     unsigned long long frames;
 
     *l_got = 0;
     if (d->is_wav) {
-        frames = drwav_read_pcm_frames_s16(&d->wav, want, (drwav_int16*) l_out);
+        frames = d->is_float ? drwav_read_pcm_frames_f32(&d->wav, want, (float*) l_out)
+                             : drwav_read_pcm_frames_s16(&d->wav, want, (drwav_int16*) l_out);
     } else {
-        frames = drmp3_read_pcm_frames_s16(&d->mp3, want, (drmp3_int16*) l_out);
+        frames = d->is_float ? drmp3_read_pcm_frames_f32(&d->mp3, want, (float*) l_out)
+                             : drmp3_read_pcm_frames_s16(&d->mp3, want, (drmp3_int16*) l_out);
     }
-    if (frames == 0) return 0;
+    if (frames == 0) return (d->is_wav && d->cursor < d->total) ? -1 : 0;
     d->cursor += frames;
-    *l_got = (int) frames * d->channels * 2;
+    *l_got = (int) frames * d->channels * sample_bytes;
     return 1;
 }
 

@@ -123,6 +123,62 @@ reads (through ExtAudioFile); on Linux, WAV and MP3 only; `AUDIO_FILE_PLAYER` st
 with `pause`, `seek` (which drops what the device still holds), `volume`,
 `position_seconds`, `on_finished` and `last_error` (1.1.1).
 
+## Practice Audio: Float, End or Error, Position, Any Rate (1.2.0)
+
+Five gaps found by the simple_drums spikes:
+
+```eiffel
+local
+    decoder: AUDIO_FLOAT_DECODER
+    buffer: AUDIO_FLOAT_BUFFER
+do
+    -- 1. Float decode: interleaved REAL_32 at the file's own rate and channels,
+    --    chunked and seekable like AUDIO_DECODER.
+    create decoder.make
+    if decoder.open ("take.wav") then
+        from until decoder.is_end_of_stream or decoder.has_error loop
+            if attached decoder.read_float_chunk (4096) as chunk then
+                print (chunk.item (0, 0).out + "%N")
+            end
+        end
+        -- 2. Void means the end OR a failure; these tell which.
+        --    AUDIO_DECODER has the same is_end_of_stream, has_error, last_error.
+        if decoder.has_error then print (decoder.last_error) end
+        decoder.close
+    end
+
+    -- 3. Float WAV: nothing is clamped, a sample of 1.5 stays 1.5.
+    create buffer.make (48000, 2, 48000)
+    buffer.put (1.5, 0, 0)
+    buffer.save_to_wav ("stem.wav")      -- format tag 3; more than two channels
+                                         -- use WAVE_FORMAT_EXTENSIBLE
+    -- 4. and 5. any caller rate, and the device's own play position:
+    if attached audio.create_output_stream (dev, 44100, 2, 16) as stream then
+        stream.start
+        if stream.has_play_position then
+            print (stream.played_frames.out)
+        end
+    end
+end
+```
+
+| | Windows (WASAPI + Media Foundation) | Linux (PulseAudio + dr_wav/dr_mp3) | macOS (AudioQueue + ExtAudioFile) |
+|---|---|---|---|
+| Float decode | yes | yes | yes |
+| End versus error | yes; a WAV cut short of its header is an error | yes; same rule for WAV, MP3 has no such check | yes; same rule for WAV |
+| Float WAV writer | yes (portable Eiffel) | yes | yes |
+| Play position | `IAudioClock`; engine position, excludes endpoint latency | `pa_stream_get_time`; latency-compensated | `AudioQueueGetCurrentTime`; excludes device latency |
+| Caller's sample rate | `AUTOCONVERTPCM` + `SRC_DEFAULT_QUALITY` | server resamples | queue converts |
+
+`has_play_position` is the contract-visible query: it is False for an input
+stream and for any sink that does not override it (`AUDIO_SINK` defaults to
+False). `played_frames` counts the device's frames while started, silence
+included, across resets and stop/start, and never goes backwards. It is not
+the frames submitted minus the frames queued.
+
+macOS code is written to the same design but cannot be built from the
+Windows and WSL test machines; it has not been compiled.
+
 ## Audio Recording
 
 ```eiffel

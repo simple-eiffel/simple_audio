@@ -56,6 +56,11 @@ feature {NONE} -- Test Runners
 			run_test (agent lib_tests.test_scan21_play_starts_the_device_with_sound_queued, "test_scan21_play_starts_the_device_with_sound_queued")
 			run_test (agent lib_tests.test_scan21_seek_forgets_what_the_device_held, "test_scan21_seek_forgets_what_the_device_held")
 			run_test (agent lib_tests.test_scan21_a_device_that_will_not_start_says_so, "test_scan21_a_device_that_will_not_start_says_so")
+			run_test (agent lib_tests.test_float_decode_round_trip, "test_float_decode_round_trip")
+			run_test (agent lib_tests.test_float_wav_keeps_samples_over_one, "test_float_wav_keeps_samples_over_one")
+			run_test (agent lib_tests.test_end_of_stream_is_not_an_error, "test_end_of_stream_is_not_an_error")
+			run_test (agent lib_tests.test_play_position_advances_while_playing, "test_play_position_advances_while_playing")
+			run_test (agent lib_tests.test_stream_opens_at_the_callers_rate, "test_stream_opens_at_the_callers_rate")
 		end
 
 feature {NONE} -- Test Infrastructure

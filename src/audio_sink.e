@@ -54,6 +54,28 @@ feature -- Status
 			non_negative: Result >= 0
 		end
 
+feature -- Play position
+
+	has_play_position: BOOLEAN
+			-- Does this sink report how much it has played from the device's own
+			-- clock? False unless a descendant says so (1.2.0).
+		do
+			Result := False
+		end
+
+	played_frames: INTEGER_64
+			-- Frames the device has played since the sink opened, at
+			-- `sample_rate'; counted while started, silence included, and never
+			-- backwards. Compare `submitted minus buffered_frames', which is only
+			-- what the sink has taken less what it still holds (1.2.0).
+		require
+			ready: is_ready
+			has_position: has_play_position
+		do
+		ensure
+			not_negative: Result >= 0
+		end
+
 feature -- Operations
 
 	start

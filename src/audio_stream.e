@@ -103,6 +103,47 @@ feature -- Status
 			non_negative: Result >= 0
 		end
 
+feature -- Play position
+
+	has_play_position: BOOLEAN
+			-- Can this stream report how much it has played? True for an output
+			-- stream whose backend has a position clock: IAudioClock on
+			-- Windows (WASAPI), pa_stream_get_time on Linux (PulseAudio),
+			-- AudioQueueGetCurrentTime on macOS (AudioQueue). False for an
+			-- input stream.
+		require
+			stream_valid: is_valid
+		do
+			Result := is_output and c_has_play_position (handle) = 1
+		ensure
+			input_has_none: is_input implies not Result
+		end
+
+	played_frames: INTEGER_64
+			-- Frames the backend has played since the stream was created, at
+			-- `sample_rate', across `reset' and `stop'/`start'. It advances only
+			-- while the stream is started, and it counts silence the device
+			-- played when nothing was queued. It never goes backwards.
+			--
+			-- Latency: the figure is the backend's own position, not the number
+			-- of frames submitted. On Windows it is the audio engine's position
+			-- (IAudioClock::GetPosition), which leaves out what the endpoint
+			-- and its driver add after the engine, so the speaker is a little
+			-- behind it; the engine itself holds about one 10 ms period. On
+			-- Linux it is the server's playback time of the sample being
+			-- played, with the server's latency taken off. On macOS it is the
+			-- queue's sample time, which leaves out the device's own output
+			-- latency. Anything queued but not yet played, such as the one
+			-- second of buffer, is not counted.
+		require
+			stream_valid: is_valid
+			has_position: has_play_position
+		do
+			Result := c_played_frames (handle)
+		ensure
+			not_negative: Result >= 0
+		end
+
 feature -- Operations
 
 	start
@@ -212,16 +253,35 @@ feature -- Cleanup
 
 feature {NONE} -- C externals
 
-	c_start (a_stream: POINTER): INTEGER
+	c_has_play_position (a_stream: POINTER): INTEGER
 		external
 			"C inline use %"audio_bridge.h%""
+		alias
+			"return (EIF_INTEGER)audio_stream_has_play_position($a_stream);"
+		end
+
+	c_played_frames (a_stream: POINTER): INTEGER_64
+		external
+			"C inline use %"audio_bridge.h%""
+		alias
+			"return (EIF_INTEGER_64)audio_stream_get_played_frames($a_stream);"
+		end
+
+	c_start (a_stream: POINTER): INTEGER
+			-- MARKED `blocking': a device call can wait (PulseAudio waits for the
+			-- server's answer), and a collection waits for every thread in an
+			-- unmarked C call (fleet rule, simple_onnx `c_create_session'). Safe:
+			-- the argument is a native handle, no Eiffel object.
+		external
+			"C blocking inline use %"audio_bridge.h%""
 		alias
 			"return (EIF_INTEGER)audio_stream_start($a_stream);"
 		end
 
 	c_stop (a_stream: POINTER): INTEGER
+			-- MARKED `blocking', as `c_start'.
 		external
-			"C inline use %"audio_bridge.h%""
+			"C blocking inline use %"audio_bridge.h%""
 		alias
 			"return (EIF_INTEGER)audio_stream_stop($a_stream);"
 		end
@@ -255,7 +315,8 @@ feature {NONE} -- C externals
 		end
 
 	c_reset (a_stream: POINTER): INTEGER
-		external "C inline use %"audio_bridge.h%""
+			-- MARKED `blocking', as `c_start'.
+		external "C blocking inline use %"audio_bridge.h%""
 		alias "return audio_stream_reset($a_stream);"
 		end
 

@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "audio_wav_declared.h"
 
 typedef long long LONGLONG;
 
@@ -24,9 +25,12 @@ typedef struct {
     ExtAudioFileRef file;
     int rate;
     int channels;
+    int sample_bytes;        /* 2 for 16-bit integer, 4 for 32-bit float */
+    long long declared;      /* frames a WAV header promises (0: not a WAV or unknown) */
+    long long cursor;        /* frames handed out since the last seek */
 } audio_mf_decoder;
 
-static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, LONGLONG* l_duration) {
+static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, LONGLONG* l_duration, int l_float) {
     const char* path = (const char*) l_path;
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8*) path, (CFIndex) strlen(path), false);
     audio_mf_decoder* d;
@@ -51,10 +55,10 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
     memset(&client, 0, sizeof(client));
     client.mSampleRate = source.mSampleRate;
     client.mFormatID = kAudioFormatLinearPCM;
-    client.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
-    client.mBitsPerChannel = 16;
+    client.mFormatFlags = (l_float ? kAudioFormatFlagIsFloat : kAudioFormatFlagIsSignedInteger) | kAudioFormatFlagIsPacked;
+    client.mBitsPerChannel = l_float ? 32 : 16;
     client.mChannelsPerFrame = source.mChannelsPerFrame;
-    client.mBytesPerFrame = client.mChannelsPerFrame * 2;
+    client.mBytesPerFrame = client.mChannelsPerFrame * (l_float ? 4 : 2);
     client.mFramesPerPacket = 1;
     client.mBytesPerPacket = client.mBytesPerFrame;
     if (ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat, sizeof(client), &client) != noErr) {
@@ -72,6 +76,9 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
     d->file = file;
     d->rate = (int) source.mSampleRate;
     d->channels = (int) source.mChannelsPerFrame;
+    d->sample_bytes = l_float ? 4 : 2;
+    d->declared = audio_wav_declared_frames(path);
+    d->cursor = 0;
     *l_rate = d->rate;
     *l_channels = d->channels;
     *l_duration = (LONGLONG) ((double) frames / source.mSampleRate * 1.0e7);
@@ -81,23 +88,27 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
 /* 1 with `*l_got' bytes, 0 at the end of the file, -1 on an error. */
 static int audio_mf_read(void* l_handle, unsigned char* l_out, int l_cap, int* l_got) {
     audio_mf_decoder* d = (audio_mf_decoder*) l_handle;
-    UInt32 frames = (UInt32) (l_cap / (d->channels * 2));
+    UInt32 frames = (UInt32) (l_cap / (d->channels * d->sample_bytes));
     AudioBufferList list;
 
     *l_got = 0;
     list.mNumberBuffers = 1;
     list.mBuffers[0].mNumberChannels = (UInt32) d->channels;
-    list.mBuffers[0].mDataByteSize = frames * (UInt32) d->channels * 2;
+    list.mBuffers[0].mDataByteSize = frames * (UInt32) d->channels * (UInt32) d->sample_bytes;
     list.mBuffers[0].mData = l_out;
     if (ExtAudioFileRead(d->file, &frames, &list) != noErr) return -1;
-    if (frames == 0) return 0;
-    *l_got = (int) frames * d->channels * 2;
+    if (frames == 0) return (d->declared > 0 && d->cursor < d->declared) ? -1 : 0;   /* a cut WAV is an error */
+    d->cursor += frames;
+    *l_got = (int) frames * d->channels * d->sample_bytes;
     return 1;
 }
 
 static int audio_mf_seek(void* l_handle, LONGLONG l_at) {
     audio_mf_decoder* d = (audio_mf_decoder*) l_handle;
-    return ExtAudioFileSeek(d->file, (SInt64) ((double) l_at / 1.0e7 * d->rate)) == noErr ? 1 : 0;
+    SInt64 frame = (SInt64) ((double) l_at / 1.0e7 * d->rate);
+    if (ExtAudioFileSeek(d->file, frame) != noErr) return 0;
+    d->cursor = frame;
+    return 1;
 }
 
 static LONGLONG audio_mf_position(void* l_handle) {

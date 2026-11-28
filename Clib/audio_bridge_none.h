@@ -44,11 +44,13 @@ static int audio_stream_get_sample_rate(void* s) { (void) s; return 0; }
 static int audio_stream_get_channels(void* s) { (void) s; return 0; }
 static int audio_stream_get_bits_per_sample(void* s) { (void) s; return 0; }
 static int audio_stream_get_buffer_size(void* s) { (void) s; return 0; }
+static long long audio_stream_get_played_frames(void* s) { (void) s; return 0; }
+static int audio_stream_has_play_position(void* s) { (void) s; return 0; }
 static void audio_stream_destroy(void* s) { (void) s; }
 
 /* No decoder either. */
 typedef long long LONGLONG;
-static void* audio_mf_open(const wchar_t* p, int* r, int* c, LONGLONG* d) { (void) p; (void) r; (void) c; (void) d; return NULL; }
+static void* audio_mf_open(const wchar_t* p, int* r, int* c, LONGLONG* d, int f) { (void) p; (void) r; (void) c; (void) d; (void) f; return NULL; }
 static int audio_mf_read(void* h, unsigned char* o, int c, int* g) { (void) h; (void) o; (void) c; *g = 0; return -1; }
 static int audio_mf_seek(void* h, LONGLONG a) { (void) h; (void) a; return 0; }
 static LONGLONG audio_mf_position(void* h) { (void) h; return 0; }

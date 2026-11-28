@@ -410,6 +410,414 @@ feature -- Scan 21
 			d.close
 		end
 
+feature -- Practice audio (1.2.0)
+
+	test_float_decode_round_trip
+			-- A float WAV the library wrote decodes to the same REAL_32 samples
+			-- at its own rate and channel count, chunk by chunk, and a seek
+			-- lands where it says; the MP3 fixture decodes to float too.
+		local
+			l_buffer: AUDIO_FLOAT_BUFFER
+			d: AUDIO_FLOAT_DECODER
+			l_path: STRING_32
+			l_frame, l_channel, l_total, l_chunks, l_worst_index: INTEGER
+			l_worst, l_diff: REAL_32
+			l_done: BOOLEAN
+		do
+			l_path := scratch_path ("float_round_trip.wav")
+			create l_buffer.make (4410, 2, 44100)
+			from l_frame := 0 until l_frame >= 4410 loop
+				l_buffer.put (expected_sample (l_frame, 0), l_frame, 0)
+				l_buffer.put (expected_sample (l_frame, 1), l_frame, 1)
+				l_frame := l_frame + 1
+			end
+			l_buffer.save_to_wav (l_path)
+			assert ("saved " + l_buffer.last_error, l_buffer.is_saved)
+			create d.make
+			assert ("opens " + d.last_error.to_string_8, d.open (l_path))
+			assert ("own rate", d.sample_rate = 44100)
+			assert ("own channels", d.channels = 2)
+			assert ("32 bits", d.bits_per_sample = 32)
+			from until l_done loop
+				if attached d.read_float_chunk (1000) as al_chunk then
+					assert ("chunk format", al_chunk.channels = 2 and al_chunk.sample_rate = 44100)
+					from l_frame := 0 until l_frame >= al_chunk.frame_count loop
+						from l_channel := 0 until l_channel > 1 loop
+							l_diff := (al_chunk.item (l_frame, l_channel) - expected_sample (l_total + l_frame, l_channel)).abs
+							if l_diff > l_worst then
+								l_worst := l_diff
+								l_worst_index := l_total + l_frame
+							end
+							l_channel := l_channel + 1
+						end
+						l_frame := l_frame + 1
+					end
+					l_total := l_total + al_chunk.frame_count
+					l_chunks := l_chunks + 1
+				else
+					l_done := True
+				end
+			end
+			assert ("every frame: " + l_total.out, l_total = 4410)
+			assert ("in several chunks: " + l_chunks.out, l_chunks >= 5)
+			assert ("the samples are the written ones, worst error " + l_worst.out + " at " + l_worst_index.out, l_worst < 0.000001)
+			assert ("ended, not failed", d.is_end_of_stream and not d.has_error)
+			assert ("seeks", d.seek (0.05))
+			assert ("seek clears the end", not d.is_end_of_stream)
+			if attached d.read_float_chunk (10) as al_chunk then
+				l_frame := (0.05 * 44100.0).rounded
+				assert ("from 0.05 s: " + al_chunk.item (0, 0).out, (al_chunk.item (0, 0) - expected_sample (l_frame, 0)).abs < 0.00001)
+			else
+				assert ("a chunk after the seek", False)
+			end
+			d.close
+			assert ("closed", not d.is_open)
+				-- the MP3 fixture, float: the same file the 16-bit decoder reads
+			create d.make
+			assert ("fixture opens " + d.last_error.to_string_8, d.open (fixture_path))
+			assert ("fixture mono 44.1 kHz", d.channels = 1 and d.sample_rate = 44100)
+			l_total := 0
+			l_worst := 0.0
+			l_done := False
+			from until l_done loop
+				if attached d.read_float_chunk (4096) as al_chunk then
+					l_total := l_total + al_chunk.frame_count
+					if al_chunk.peak > l_worst then
+						l_worst := al_chunk.peak
+					end
+				else
+					l_done := True
+				end
+			end
+			assert ("fixture frames: " + l_total.out, (l_total - 88200).abs < 3000)
+			assert ("fixture tone is audible and in range: " + l_worst.out, l_worst > 0.1 and l_worst < 1.5)
+			d.close
+		end
+
+	test_float_wav_keeps_samples_over_one
+			-- A sample of 1.5 is written and read back as 1.5 (the 16-bit
+			-- buffer clips it); the file is IEEE float (format tag 3), and
+			-- more than two channels use WAVE_FORMAT_EXTENSIBLE.
+		local
+			l_buffer: AUDIO_FLOAT_BUFFER
+			l_clipped: AUDIO_BUFFER
+			d: AUDIO_FLOAT_DECODER
+			l_file: RAW_FILE
+			l_head: MANAGED_POINTER
+			l_path: STRING_32
+		do
+			l_path := scratch_path ("float_over_one.wav")
+			create l_buffer.make (4, 1, 48000)
+			l_buffer.put (1.5, 0, 0)
+			l_buffer.put (-2.25, 1, 0)
+			l_buffer.put (0.5, 2, 0)
+			l_buffer.put (1.0, 3, 0)
+			assert ("peak is 2.25: " + l_buffer.peak.out, l_buffer.peak = 2.25)
+			l_buffer.save_to_wav (l_path)
+			assert ("saved " + l_buffer.last_error, l_buffer.is_saved)
+				-- the bytes: RIFF, format tag 3, mono, 48 kHz, 32 bits, then the floats
+			create l_file.make_open_read (l_path)
+			create l_head.make (74)
+			l_file.read_to_managed_pointer (l_head, 0, 74)
+			l_file.close
+			assert ("RIFF", l_head.read_natural_8 (0) = 82 and l_head.read_natural_8 (3) = 70)
+			assert ("format tag 3 (IEEE float)", l_head.read_integer_16 (20) = 3)
+			assert ("mono", l_head.read_integer_16 (22) = 1)
+			assert ("48 kHz", l_head.read_integer_32 (24) = 48000)
+			assert ("32 bits", l_head.read_integer_16 (34) = 32)
+			assert ("data chunk after the fact chunk", l_head.read_natural_8 (50) = 100 and l_head.read_integer_32 (54) = 16)
+			assert ("the file holds 1.5", l_head.read_real_32 (58) = 1.5)
+			assert ("and -2.25", l_head.read_real_32 (62) = -2.25)
+			create d.make
+			assert ("opens " + d.last_error.to_string_8, d.open (l_path))
+			if attached d.read_float_chunk (100) as al_chunk then
+				assert ("four frames", al_chunk.frame_count = 4)
+				assert ("decoder returns 1.5: " + al_chunk.item (0, 0).out, al_chunk.item (0, 0) = 1.5)
+				assert ("decoder returns -2.25: " + al_chunk.item (1, 0).out, al_chunk.item (1, 0) = -2.25)
+				assert ("decoder returns 0.5", al_chunk.item (2, 0) = 0.5)
+			else
+				assert ("a chunk " + d.last_error.to_string_8, False)
+			end
+			d.close
+				-- the 16-bit path is unchanged: it still writes tag 1 with a 44-byte header
+			create l_clipped.make (1, 1, 16)
+			l_clipped.set_sample (0, 0, 1.0)
+			l_clipped.save_to_wav (scratch_path ("sixteen_bit.wav")).do_nothing
+			create l_file.make_open_read (scratch_path ("sixteen_bit.wav"))
+			create l_head.make (44)
+			l_file.read_to_managed_pointer (l_head, 0, 44)
+			l_file.close
+			assert ("16-bit file: tag 1, 16 bits, 2 data bytes", l_head.read_integer_16 (20) = 1 and l_head.read_integer_16 (34) = 16 and l_head.read_integer_32 (40) = 2)
+				-- six channels: WAVE_FORMAT_EXTENSIBLE with the float sub-format
+			create l_buffer.make (3, 6, 48000)
+			l_buffer.put (1.75, 1, 5)
+			l_buffer.save_to_wav (scratch_path ("float_six.wav"))
+			assert ("six channels saved", l_buffer.is_saved)
+			create l_file.make_open_read (scratch_path ("float_six.wav"))
+			create l_head.make (80)
+			l_file.read_to_managed_pointer (l_head, 0, 80)
+			l_file.close
+			assert ("extensible tag", l_head.read_integer_16 (20) = (0xFFFE).as_integer_16)
+			assert ("six channels", l_head.read_integer_16 (22) = 6)
+			assert ("22 extra bytes", l_head.read_integer_16 (36) = 22)
+			assert ("float sub-format", l_head.read_integer_32 (44) = 3 and l_head.read_natural_8 (59) = 0x71)
+			create d.make
+			assert ("six channels decode " + d.last_error.to_string_8, d.open (scratch_path ("float_six.wav")))
+			assert ("decoded as six", d.channels = 6)
+			if attached d.read_float_chunk (10) as al_chunk then
+				assert ("1.75 survives six channels: " + al_chunk.item (1, 5).out, al_chunk.item (1, 5) = 1.75)
+			else
+				assert ("a six-channel chunk " + d.last_error.to_string_8, False)
+			end
+			d.close
+		end
+
+	test_end_of_stream_is_not_an_error
+			-- Void from `read_chunk' is told apart: a whole file ends cleanly,
+			-- a file that cannot be decoded has an error, and a WAV cut short
+			-- of its header's promise is an error, not an end.
+		local
+			d: AUDIO_DECODER
+			f: AUDIO_FLOAT_DECODER
+			l_buffer: AUDIO_FLOAT_BUFFER
+			l_path, l_cut: STRING_32
+			l_done: BOOLEAN
+			l_frames: INTEGER
+		do
+				-- a whole file: ends, no error
+			create d.make
+			assert ("opens", d.open (fixture_path))
+			assert ("no error before reading", not d.has_error and not d.is_end_of_stream)
+			from until l_done loop
+				if attached d.read_chunk (4096) then
+					assert ("data is neither end nor error", not d.has_error and not d.is_end_of_stream)
+				else
+					l_done := True
+				end
+			end
+			assert ("ended", d.is_end_of_stream and d.is_at_end)
+			assert ("not failed", not d.has_error and d.last_error.is_empty)
+			d.close
+				-- a file that is not audio: open fails with an error
+			l_path := scratch_path ("not_audio.wav")
+			write_text_file (l_path, "this is not a sound file at all, only words")
+			create d.make
+			assert ("garbage does not open", not d.open (l_path))
+			assert ("it is an error", d.has_error and not d.is_end_of_stream)
+			assert ("and says why", not d.last_error.is_empty)
+			create f.make
+			assert ("garbage does not open as float", not f.open (l_path))
+			assert ("float decoder: an error", f.has_error and not f.is_end_of_stream)
+				-- a WAV cut short: header promises 1 second, the file holds a quarter
+			create l_buffer.make (48000, 1, 48000)
+			l_buffer.put (0.25, 100, 0)
+			l_path := scratch_path ("whole.wav")
+			l_cut := scratch_path ("cut_short.wav")
+			l_buffer.save_to_wav (l_path)
+			copy_file_head (l_path, l_cut, 58 + 48000)
+			create f.make
+			assert ("cut file opens " + f.last_error.to_string_8, f.open (l_cut))
+			l_done := False
+			l_frames := 0
+			from until l_done loop
+				if attached f.read_float_chunk (4096) as al_chunk then
+					l_frames := l_frames + al_chunk.frame_count
+				else
+					l_done := True
+				end
+			end
+			assert ("the cut file gave up part of it: " + l_frames.out, l_frames > 0 and l_frames < 48000)
+			assert ("a cut file is an error, not an end", f.has_error and not f.is_end_of_stream)
+			assert ("with a reason", not f.last_error.is_empty)
+			assert ("a seek back clears it", f.seek (0.0) and not f.has_error)
+			f.close
+		end
+
+	test_play_position_advances_while_playing
+			-- A quiet tone of 0.5 seconds: the backend's own position starts
+			-- near zero, advances about as fast as the clock while playing,
+			-- never passes what was submitted, and stands still when stopped.
+			-- Needs an output device: prints SKIPPED and passes without one.
+		local
+			l_stream: detachable AUDIO_STREAM
+			l_first, l_second, l_third: INTEGER_64
+			l_buffer: AUDIO_BUFFER
+			l_written: INTEGER
+			l_env: EXECUTION_ENVIRONMENT
+		do
+			create l_env
+			l_stream := quiet_output_stream (44100, 2)
+			if device_present then
+				assert ("the stream opens at 44.1 kHz", l_stream /= Void)
+			end
+			if attached l_stream as al_stream then
+				assert ("the backend has a position clock", al_stream.has_play_position)
+				l_buffer := quiet_tone (44100, 0.5)
+				al_stream.start
+				assert ("starts", al_stream.is_started)
+				assert ("near zero before playing: " + al_stream.played_frames.out, al_stream.played_frames < 4410)
+				l_written := al_stream.write_frames (l_buffer, 0, l_buffer.frame_count)
+				assert ("all queued: " + l_written.out, l_written = l_buffer.frame_count)
+				l_env.sleep (150_000_000)
+				l_first := al_stream.played_frames
+				l_env.sleep (200_000_000)
+				l_second := al_stream.played_frames
+				assert ("it advances: " + l_first.out + " then " + l_second.out, l_second > l_first)
+				assert ("about 8820 frames in 200 ms: " + (l_second - l_first).out, (l_second - l_first) > 4410 and (l_second - l_first) < 14000)
+				assert ("never past what was submitted: " + l_second.out, l_second <= l_written.to_integer_64 + 4410)
+				al_stream.stop
+				l_third := al_stream.played_frames
+				l_env.sleep (100_000_000)
+				assert ("still while stopped: " + l_third.out + " then " + al_stream.played_frames.out, (al_stream.played_frames - l_third).abs < 2205)
+				al_stream.close
+			end
+			release_audio
+		end
+
+	test_stream_opens_at_the_callers_rate
+			-- 44.1 kHz stereo and 22.05 kHz mono streams are accepted whatever
+			-- the device mixes at (before 1.2.0 a rate other than the mix rate
+			-- gave Void). Needs an output device: prints SKIPPED and passes
+			-- without one.
+		local
+			l_stream: detachable AUDIO_STREAM
+		do
+			l_stream := quiet_output_stream (44100, 2)
+			if device_present then
+				assert ("44.1 kHz accepted", l_stream /= Void)
+			end
+			if attached l_stream as al_stream then
+				assert ("keeps the callers rate: " + al_stream.sample_rate.out, al_stream.sample_rate = 44100 and al_stream.channels = 2)
+				al_stream.close
+				if attached audio_holder as al_audio and then attached al_audio.default_output as al_device then
+					if attached al_audio.create_output_stream (al_device, 22050, 1, 16) as al_mono then
+						assert ("22.05 kHz mono", al_mono.sample_rate = 22050 and al_mono.channels = 1)
+						al_mono.close
+					else
+						assert ("22.05 kHz mono accepted", False)
+					end
+				end
+			end
+			release_audio
+		end
+
+feature {NONE} -- Practice audio helpers
+
+	expected_sample (a_frame, a_channel: INTEGER): REAL_32
+			-- What the round-trip test writes: two different tones, one over 1.0.
+		do
+			if a_channel = 0 then
+				Result := (1.5 * (create {DOUBLE_MATH}).sine (a_frame * 0.05)).truncated_to_real
+			else
+				Result := (0.25 * (create {DOUBLE_MATH}).sine (a_frame * 0.11)).truncated_to_real
+			end
+		end
+
+	scratch_directory: STRING_32
+			-- Where tests put the audio they generate: SIMPLE_AUDIO_TEST_DIR,
+			-- else the system's temporary folder; never the repository.
+		local
+			l_env: EXECUTION_ENVIRONMENT
+			l_dir: DIRECTORY
+		do
+			create l_env
+			if attached l_env.item ("SIMPLE_AUDIO_TEST_DIR") as al_dir and then not al_dir.is_empty then
+				Result := al_dir.to_string_32
+			elseif attached l_env.item ("TEMP") as al_temp and then not al_temp.is_empty then
+				Result := al_temp.to_string_32
+			elseif attached l_env.item ("TMPDIR") as al_tmp and then not al_tmp.is_empty then
+				Result := al_tmp.to_string_32
+			else
+				Result := {STRING_32} "/tmp"
+			end
+			create l_dir.make_with_name (Result)
+			if not l_dir.exists then
+				l_dir.recursive_create_dir
+			end
+		end
+
+	scratch_path (a_name: READABLE_STRING_GENERAL): STRING_32
+			-- `a_name' inside `scratch_directory'.
+		do
+			Result := (create {PATH}.make_from_string (scratch_directory)).extended (a_name).name.to_string_32
+		end
+
+	write_text_file (a_path, a_text: READABLE_STRING_GENERAL)
+		local
+			l_file: PLAIN_TEXT_FILE
+		do
+			create l_file.make_with_name (a_path)
+			l_file.open_write
+			l_file.put_string (a_text.to_string_8)
+			l_file.close
+		end
+
+	copy_file_head (a_from, a_to: READABLE_STRING_GENERAL; a_bytes: INTEGER)
+			-- The first `a_bytes' of `a_from' as `a_to'.
+		local
+			l_in, l_out: RAW_FILE
+			l_data: MANAGED_POINTER
+		do
+			create l_in.make_with_name (a_from)
+			l_in.open_read
+			create l_data.make (a_bytes)
+			l_in.read_to_managed_pointer (l_data, 0, a_bytes)
+			l_in.close
+			create l_out.make_with_name (a_to)
+			l_out.open_write
+			l_out.put_managed_pointer (l_data, 0, a_bytes)
+			l_out.close
+		end
+
+	quiet_tone (a_rate: INTEGER; a_seconds: REAL_64): AUDIO_BUFFER
+			-- A 440 Hz stereo tone at 3 percent of full scale: audible, not loud.
+		local
+			l_frame, l_frames: INTEGER
+			l_value: REAL_64
+		do
+			l_frames := (a_rate * a_seconds).truncated_to_integer
+			create Result.make (l_frames, 2, 16)
+			Result.set_sample_rate (a_rate)
+			from l_frame := 0 until l_frame >= l_frames loop
+				l_value := 0.03 * (create {DOUBLE_MATH}).sine (6.283185307179586 * 440.0 * l_frame / a_rate)
+				Result.set_sample (l_frame, 0, l_value)
+				Result.set_sample (l_frame, 1, l_value)
+				l_frame := l_frame + 1
+			end
+		end
+
+	audio_holder: detachable SIMPLE_AUDIO
+			-- The audio system a device test opened (see `release_audio').
+
+	device_present: BOOLEAN
+			-- Did `quiet_output_stream' find a default output device?
+
+	quiet_output_stream (a_rate, a_channels: INTEGER): detachable AUDIO_STREAM
+			-- An output stream at `a_rate' on the default device; Void when
+			-- there is no output device (after printing SKIPPED) or when the
+			-- device refuses the stream (then `device_present' is True).
+		local
+			l_audio: SIMPLE_AUDIO
+		do
+			device_present := False
+			create l_audio.make
+			audio_holder := l_audio
+			if attached l_audio.default_output as al_device then
+				device_present := True
+				Result := l_audio.create_output_stream (al_device, a_rate, a_channels, 16)
+			else
+				print ("  SKIPPED: no output device%N")
+			end
+		end
+
+	release_audio
+		do
+			if attached audio_holder as al_audio then
+				al_audio.dispose
+				audio_holder := Void
+			end
+		end
+
 feature {NONE} -- Fixtures
 
 	finished_count: INTEGER

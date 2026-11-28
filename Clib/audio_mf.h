@@ -48,6 +48,8 @@
 #pragma pop_macro("_WIN32_WINNT")
 #pragma pop_macro("WINVER")
 
+#include "audio_wav_declared.h"
+
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")
 #pragma comment(lib, "mfuuid.lib")
@@ -57,9 +59,12 @@ typedef struct {
     IMFSourceReader* reader;
     int rate;
     int channels;
+    int sample_bytes;         /* 2 for 16-bit integer, 4 for 32-bit float */
+    LONGLONG declared_frames; /* what a WAV header promises (0 for other files or unknown) */
     LONGLONG duration;        /* 100-nanosecond units */
     LONGLONG position;        /* of the next frame handed out */
     int at_end;
+    int failed;               /* the file ended short of its header's promise */
     unsigned char* pending;   /* decoded bytes a caller could not take yet */
     int pending_count;
     int pending_at;
@@ -80,8 +85,10 @@ static int audio_mf_start(void) {
     return 1;
 }
 
-/* Open `l_path' for 16-bit PCM; NULL when Windows cannot decode it. */
-static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, LONGLONG* l_duration) {
+/* Open `l_path' for 16-bit PCM (`l_float' 0) or for 32-bit IEEE float samples
+   (`l_float' 1), at the file's own rate and channels; NULL when Windows cannot
+   decode it. */
+static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, LONGLONG* l_duration, int l_float) {
     audio_mf_decoder* l_d;
     IMFSourceReader* l_reader = NULL;
     IMFMediaType* l_want = NULL;
@@ -97,8 +104,8 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
         return NULL;
     }
     IMFMediaType_SetGUID(l_want, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
-    IMFMediaType_SetGUID(l_want, &MF_MT_SUBTYPE, &MFAudioFormat_PCM);
-    IMFMediaType_SetUINT32(l_want, &MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    IMFMediaType_SetGUID(l_want, &MF_MT_SUBTYPE, l_float ? &MFAudioFormat_Float : &MFAudioFormat_PCM);
+    IMFMediaType_SetUINT32(l_want, &MF_MT_AUDIO_BITS_PER_SAMPLE, l_float ? 32 : 16);
     if (FAILED(IMFSourceReader_SetCurrentMediaType(l_reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, l_want))) {
         IMFMediaType_Release(l_want);
         IMFSourceReader_Release(l_reader);
@@ -124,6 +131,8 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
     l_d->reader = l_reader;
     l_d->rate = (int)l_rate_value;
     l_d->channels = (int)l_channels_value;
+    l_d->sample_bytes = l_float ? 4 : 2;
+    l_d->declared_frames = audio_wav_declared_frames_wide(l_path);
     PropVariantInit(&l_var);
     if (SUCCEEDED(IMFSourceReader_GetPresentationAttribute(l_reader, (DWORD)MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &l_var))) {
         if (l_var.vt == VT_UI8) l_d->duration = (LONGLONG)l_var.uhVal.QuadPart;
@@ -150,7 +159,8 @@ static int audio_mf_take_pending(audio_mf_decoder* l_d, unsigned char* l_out, in
 }
 
 /* Decoded bytes into `l_out' (room for `l_cap' bytes, a whole number of
-   frames). 1 with `*l_got' bytes, 0 at the end, -1 on an error. */
+   frames; 16-bit integer or 32-bit float samples as opened). 1 with `*l_got'
+   bytes, 0 at the end, -1 on an error. */
 static int audio_mf_read(void* l_handle, unsigned char* l_out, int l_cap, int* l_got) {
     audio_mf_decoder* l_d = (audio_mf_decoder*)l_handle;
     IMFSample* l_sample = NULL;
@@ -158,10 +168,10 @@ static int audio_mf_read(void* l_handle, unsigned char* l_out, int l_cap, int* l
     BYTE* l_bytes = NULL;
     DWORD l_flags = 0, l_length = 0, l_index = 0;
     LONGLONG l_time = 0;
-    int l_frame = 2 * (l_d ? l_d->channels : 1);
+    int l_frame = (l_d ? l_d->sample_bytes * l_d->channels : 2);
     int l_n;
     *l_got = 0;
-    if (!l_d || !l_out || l_cap < l_frame) return -1;
+    if (!l_d || !l_out || l_cap < l_frame || l_d->failed) return -1;
     l_cap -= l_cap % l_frame;
     l_n = audio_mf_take_pending(l_d, l_out, l_cap);
     if (l_n > 0) {
@@ -175,6 +185,12 @@ static int audio_mf_read(void* l_handle, unsigned char* l_out, int l_cap, int* l
         if (l_flags & MF_SOURCE_READERF_ENDOFSTREAM) {
             l_d->at_end = 1;
             if (l_sample) IMFSample_Release(l_sample);
+            /* a WAV that stops short of its header's promise is cut, not finished */
+            if (l_d->declared_frames > 0
+                && l_d->position / 10000 * l_d->rate / 1000 + l_d->rate / 100 < l_d->declared_frames) {
+                l_d->failed = 1;
+                return -1;
+            }
             break;
         }
         if (!l_sample) continue;   /* a stream tick or a format note: read on */
@@ -223,6 +239,7 @@ static int audio_mf_seek(void* l_handle, LONGLONG l_at) {
     l_d->pending_count = 0;
     l_d->pending_at = 0;
     l_d->at_end = 0;
+    l_d->failed = 0;
     l_d->position = l_at;
     return 1;
 }

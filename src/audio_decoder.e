@@ -47,6 +47,22 @@ feature -- Access
 	is_at_end: BOOLEAN
 			-- Did the last `read_chunk' find nothing more?
 
+	is_end_of_stream: BOOLEAN
+			-- Did the last `read_chunk' find the file ended (and not fail)?
+			-- The same answer as `is_at_end', named for the pair it makes with
+			-- `has_error' (1.2.0).
+		do
+			Result := is_at_end
+		ensure
+			same_as_is_at_end: Result = is_at_end
+			not_with_error: Result implies not has_error
+		end
+
+	has_error: BOOLEAN
+			-- Did the last `open' or `read_chunk' fail? `last_error' says why.
+			-- `read_chunk' returns Void both at the end of the file and on a
+			-- failure; this and `is_end_of_stream' tell them apart (1.2.0).
+
 	last_error: STRING_32
 
 feature -- Operations
@@ -63,6 +79,7 @@ feature -- Operations
 		do
 			last_error.wipe_out
 			is_at_end := False
+			has_error := False
 			create l_path.make (a_path)
 			handle := c_open (l_path.item, $l_rate, $l_channels, $l_duration)
 			if handle /= default_pointer then
@@ -71,6 +88,7 @@ feature -- Operations
 				duration_seconds := l_duration / 1.0e7
 				Result := True
 			else
+				has_error := True
 				last_error := {STRING_32} "Cannot decode " + a_path.to_string_32
 			end
 		ensure
@@ -89,6 +107,9 @@ feature -- Operations
 			l_got, l_status, l_frames: INTEGER
 			l_buffer: AUDIO_BUFFER
 		do
+			is_at_end := False
+			has_error := False
+			last_error.wipe_out
 			create l_bytes.make (a_max_frames * channels * 2)
 			l_status := c_read (handle, l_bytes.item, l_bytes.count, $l_got)
 			if l_status = 1 and l_got > 0 then
@@ -100,6 +121,7 @@ feature -- Operations
 			elseif l_status = 0 then
 				is_at_end := True
 			else
+				has_error := True
 				last_error := {STRING_32} "decoding failed"
 			end
 		ensure
@@ -116,6 +138,7 @@ feature -- Operations
 			Result := c_seek (handle, (a_seconds * 1.0e7).truncated_to_integer_64) = 1
 			if Result then
 				is_at_end := False
+				has_error := False
 			end
 		end
 
@@ -134,17 +157,24 @@ feature {NONE} -- Implementation
 	handle: POINTER
 
 	c_open (a_path, a_rate, a_channels, a_duration: POINTER): POINTER
-		external "C inline use %"audio_mf.h%""
-		alias "return audio_mf_open((const wchar_t*)$a_path, (int*)$a_rate, (int*)$a_channels, (LONGLONG*)$a_duration);"
+			-- MARKED `blocking': opening a file reads and probes it, and a collection
+			-- waits for every thread in an unmarked C call (fleet rule, simple_onnx
+			-- `c_create_session'). Safe: the path is NATIVE_STRING memory and the three
+			-- results are addresses of locals, no Eiffel object.
+		external "C blocking inline use %"audio_mf.h%""
+		alias "return audio_mf_open((const wchar_t*)$a_path, (int*)$a_rate, (int*)$a_channels, (LONGLONG*)$a_duration, 0);"
 		end
 
 	c_read (a_handle, a_out: POINTER; a_cap: INTEGER; a_got: POINTER): INTEGER
-		external "C inline use %"audio_mf.h%""
+			-- MARKED `blocking': decoding takes time (see `c_open'). Safe: `a_out' is
+			-- MANAGED_POINTER memory and `a_got' the address of a local.
+		external "C blocking inline use %"audio_mf.h%""
 		alias "return audio_mf_read($a_handle, (unsigned char*)$a_out, $a_cap, (int*)$a_got);"
 		end
 
 	c_seek (a_handle: POINTER; a_at: INTEGER_64): INTEGER
-		external "C inline use %"audio_mf.h%""
+			-- MARKED `blocking': a seek reads from the file (see `c_open').
+		external "C blocking inline use %"audio_mf.h%""
 		alias "return audio_mf_seek($a_handle, (LONGLONG)$a_at);"
 		end
 

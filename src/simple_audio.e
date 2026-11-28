@@ -250,7 +250,12 @@ feature -- Operations
 		end
 
 	create_output_stream (a_device: AUDIO_DEVICE; a_sample_rate, a_channels, a_bits: INTEGER): detachable AUDIO_STREAM
-			-- Create output stream for device.
+			-- Create output stream for device, at the caller's `a_sample_rate'
+			-- and `a_channels' whatever the device mixes at (1.2.0). On Windows
+			-- the shared-mode engine converts with AUTOCONVERTPCM and
+			-- SRC_DEFAULT_QUALITY (before 1.2.0 a rate other than the device's
+			-- was refused and this returned Void); PulseAudio and AudioQueue
+			-- convert on their own. Void when the device cannot be opened.
 		require
 			device_valid: a_device /= Void
 			device_is_output: a_device.is_output
@@ -352,8 +357,11 @@ feature {NONE} -- C externals
 		end
 
 	c_stream_create (a_device: POINTER; a_is_render, a_sample_rate, a_channels, a_bits: INTEGER): POINTER
+			-- MARKED `blocking': opening a device waits on the audio service (fleet
+			-- rule, simple_onnx `c_create_session'). Safe: the arguments are a native
+			-- handle and integers.
 		external
-			"C inline use %"audio_bridge.h%""
+			"C blocking inline use %"audio_bridge.h%""
 		alias
 			"return (EIF_POINTER)audio_stream_create($a_device, (int)$a_is_render, (int)$a_sample_rate, (int)$a_channels, (int)$a_bits);"
 		end

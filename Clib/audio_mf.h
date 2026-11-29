@@ -10,12 +10,11 @@
    hands it over first on the next read. One decoder per handle; a handle
    belongs to one thread (the reader is not shared).
 
-   ISE builds C with _WIN32_WINNT/WINVER 0x0500, which hides the source
-   reader (Windows 7). Raising it for the whole library breaks
-   audio_bridge.h's kernel-streaming workaround, so only the Media
-   Foundation includes below see Windows 10 - those headers test WINVER
-   when they are included, even when windows.h came in earlier in the
-   same generated C file. Identifiers carry the l_ / audio_mf_ prefixes. */
+   ISE builds C with _WIN32_WINNT/WINVER 0x0500 (NTDDI_VERSION 0x05000000),
+   which hides the source reader (Windows 7). Only the Media Foundation
+   includes below see Windows 10, as audio_bridge.h's WASAPI includes do:
+   those headers test the three macros when they are included, even when
+   windows.h came in earlier in the same generated C file. Identifiers carry the l_ / audio_mf_ prefixes. */
 
 #ifndef AUDIO_MF_H
 #define AUDIO_MF_H
@@ -37,14 +36,18 @@
 #include <windows.h>
 #pragma push_macro("WINVER")
 #pragma push_macro("_WIN32_WINNT")
+#pragma push_macro("NTDDI_VERSION")
 #undef WINVER
 #undef _WIN32_WINNT
+#undef NTDDI_VERSION
 #define WINVER 0x0A00
 #define _WIN32_WINNT 0x0A00
+#define NTDDI_VERSION 0x0A000000
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
+#pragma pop_macro("NTDDI_VERSION")
 #pragma pop_macro("_WIN32_WINNT")
 #pragma pop_macro("WINVER")
 

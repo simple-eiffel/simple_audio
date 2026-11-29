@@ -14,6 +14,12 @@ the same samples everywhere. No exported feature changed.
   frames, 2.000 seconds at 44,100 Hz, which is what the file's Info/LAME tag
   says and what dr_mp3 decodes. Windows gave 90,480, so a song started late and
   ran long; simple_drums needs the same audio timing everywhere.
+- **A WAV, AIFF, CAF, FLAC or M4A file with the wrong extension on macOS.**
+  ExtAudioFile goes by the file name, so a WAV named `.mp3` (passed on to the
+  platform decoder once dr_mp3 turns it down) failed to open there while it
+  opened on Windows and Linux. When the name-based open fails, the first 12
+  bytes now pick the Core Audio file type, and the file is opened through
+  `AudioFileOpenURL` with that hint and `ExtAudioFileWrapAudioFileID`.
 
 ### Changed
 - **One MP3 decoder.** `Clib/audio_mp3_dr.h` holds the dr_mp3 calls (open, read

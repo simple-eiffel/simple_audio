@@ -16,6 +16,7 @@
 
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -24,9 +25,31 @@
 
 typedef long long LONGLONG;
 
+/* The Core Audio file type the first bytes of `path' name, or 0 when they name none.
+   ExtAudioFileOpenURL goes by the name's extension, so a WAV named .mp3 fails there. */
+static AudioFileTypeID audio_mf_sniffed_type(const char* path) {
+    unsigned char h[12];
+    size_t n = 0;
+    FILE* fp = fopen(path, "rb");
+    if (fp) {
+        n = fread(h, 1, sizeof(h), fp);
+        fclose(fp);
+    }
+    if (n < 12) return 0;
+    if (memcmp(h, "RIFF", 4) == 0 && memcmp(h + 8, "WAVE", 4) == 0) return kAudioFileWAVEType;
+    if (memcmp(h, "RF64", 4) == 0 && memcmp(h + 8, "WAVE", 4) == 0) return kAudioFileRF64Type;
+    if (memcmp(h, "FORM", 4) == 0 && memcmp(h + 8, "AIFF", 4) == 0) return kAudioFileAIFFType;
+    if (memcmp(h, "FORM", 4) == 0 && memcmp(h + 8, "AIFC", 4) == 0) return kAudioFileAIFCType;
+    if (memcmp(h, "caff", 4) == 0) return kAudioFileCAFType;
+    if (memcmp(h, "fLaC", 4) == 0) return kAudioFileFLACType;
+    if (memcmp(h + 4, "ftyp", 4) == 0) return kAudioFileM4AType;
+    return 0;
+}
+
 typedef struct {
     int kind;                /* 0: an ExtAudioFile handle (AUDIO_MP3_KIND marks an MP3 one) */
     ExtAudioFileRef file;
+    AudioFileID wrapped;     /* the AudioFile under `file' when opened by a type hint, else NULL */
     int rate;
     int channels;
     int sample_bytes;        /* 2 for 16-bit integer, 4 for 32-bit float */
@@ -39,6 +62,8 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
     CFURLRef url;
     audio_mf_decoder* d;
     ExtAudioFileRef file = NULL;
+    AudioFileID wrapped = NULL;
+    AudioFileTypeID hint;
     AudioStreamBasicDescription source, client;
     SInt64 frames = 0;
     UInt32 size;
@@ -56,14 +81,28 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
     url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8*) path, (CFIndex) strlen(path), false);
     if (!url) return NULL;
     status = ExtAudioFileOpenURL(url, &file);
+    if (status != noErr) {
+        file = NULL;
+        hint = audio_mf_sniffed_type(path);
+        if (hint != 0 && AudioFileOpenURL(url, kAudioFileReadPermission, hint, &wrapped) == noErr) {
+            if (ExtAudioFileWrapAudioFileID(wrapped, false, &file) != noErr) {
+                AudioFileClose(wrapped);
+                wrapped = NULL;
+                file = NULL;
+            }
+        } else {
+            wrapped = NULL;
+        }
+    }
     CFRelease(url);
-    if (status != noErr) return NULL;
+    if (!file) return NULL;
 
     size = sizeof(source);
     memset(&source, 0, sizeof(source));
     if (ExtAudioFileGetProperty(file, kExtAudioFileProperty_FileDataFormat, &size, &source) != noErr
         || source.mChannelsPerFrame == 0 || source.mSampleRate <= 0) {
         ExtAudioFileDispose(file);
+        if (wrapped) AudioFileClose(wrapped);
         return NULL;
     }
     memset(&client, 0, sizeof(client));
@@ -77,6 +116,7 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
     client.mBytesPerPacket = client.mBytesPerFrame;
     if (ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat, sizeof(client), &client) != noErr) {
         ExtAudioFileDispose(file);
+        if (wrapped) AudioFileClose(wrapped);
         return NULL;
     }
     size = sizeof(frames);
@@ -85,10 +125,12 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
     d = (audio_mf_decoder*) malloc(sizeof(audio_mf_decoder));
     if (!d) {
         ExtAudioFileDispose(file);
+        if (wrapped) AudioFileClose(wrapped);
         return NULL;
     }
     d->kind = 0;
     d->file = file;
+    d->wrapped = wrapped;
     d->rate = (int) source.mSampleRate;
     d->channels = (int) source.mChannelsPerFrame;
     d->sample_bytes = l_float ? 4 : 2;
@@ -145,6 +187,7 @@ static void audio_mf_close(void* l_handle) {
         return;
     }
     ExtAudioFileDispose(d->file);
+    if (d->wrapped) AudioFileClose(d->wrapped);   /* a wrapped AudioFile is ours to close, after the dispose */
     free(d);
 }
 

@@ -2,6 +2,43 @@
 
 All notable changes to simple_audio.
 
+## 1.2.1 - 2026-11-28
+
+MP3 is decoded by dr_mp3 on every platform, so a song has the same length and
+the same samples everywhere. No exported feature changed.
+
+### Fixed
+- **MP3 length on Windows.** Media Foundation keeps the encoder delay and
+  padding. `testing/fixtures/tone_440_2s.mp3` holds 78 MPEG frames of 1,152
+  samples (89,856), less 576 of delay and 1,080 of padding: exactly 88,200
+  frames, 2.000 seconds at 44,100 Hz, which is what the file's Info/LAME tag
+  says and what dr_mp3 decodes. Windows gave 90,480, so a song started late and
+  ran long; simple_drums needs the same audio timing everywhere.
+
+### Changed
+- **One MP3 decoder.** `Clib/audio_mp3_dr.h` holds the dr_mp3 calls (open, read
+  16-bit and float, seek, tell, frame count, close) and is included by the
+  Windows, Linux and macOS backends. dr_mp3's API is made static there and
+  nowhere else. Media Foundation (Windows) and ExtAudioFile (macOS) still
+  decode every other format.
+- A file is taken as MP3 by its name (`.mp3`, any case) or by its first bytes
+  (an ID3v2 tag, or an MPEG layer III frame header); a RIFF/WAVE file never is.
+  A file named `.mp3` that dr_mp3 cannot open falls back to the platform
+  decoder, so nothing that opened before stops opening.
+- Windows opens MP3 through `drmp3_init_file_w`, so non-ASCII paths work.
+- A seek to a time lands on the nearest MP3 frame (it used to truncate), so a
+  seek to frame N, then a read, gives exactly the samples a one-shot decode
+  holds from frame N.
+
+### Tests
+- The MP3 tests demand the exact values (88,200 frames, 44,100 Hz, mono, 2.0
+  seconds, 44,100 frames after a seek to 1.0 second) instead of a 0.1 second
+  tolerance, which had hidden the defect. New: float decode dump
+  (`testing/output/mp3_float_<platform>.f32`, compared across platforms by
+  `tools/compare_f32.py`), seek-equals-one-shot at frames 0, 1, 1151, 1152,
+  44100 and 88199 for both decoders, a non-ASCII path, a text file and a WAV
+  file named `.mp3`.
+
 ## 1.2.0 - 2026-11-28
 
 Closes the five simple_audio gaps the simple_drums spikes found (S2 stems, S4

@@ -3,7 +3,9 @@
  *
  * Decodes whatever Core Audio can open to 16-bit interleaved PCM at the file's
  * own rate and channels. Paths arrive as UTF-8 from NATIVE_STRING, through the
- * wchar_t* parameter that AUDIO_DECODER declares for Windows. Times are in
+ * wchar_t* parameter that AUDIO_DECODER declares for Windows. MP3 does not go
+ * through Core Audio: audio_mp3_dr.h decodes it, the same code on every platform
+ * (Core Audio, like Media Foundation, may not trim the encoder delay). Times are in
  * 100-nanosecond units, as Media Foundation's are.
  *
  * Copyright (c) 2026 Larry Rix - MIT License
@@ -18,10 +20,12 @@
 #include <string.h>
 #include <wchar.h>
 #include "audio_wav_declared.h"
+#include "audio_mp3_dr.h"
 
 typedef long long LONGLONG;
 
 typedef struct {
+    int kind;                /* 0: an ExtAudioFile handle (AUDIO_MP3_KIND marks an MP3 one) */
     ExtAudioFileRef file;
     int rate;
     int channels;
@@ -32,14 +36,24 @@ typedef struct {
 
 static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, LONGLONG* l_duration, int l_float) {
     const char* path = (const char*) l_path;
-    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8*) path, (CFIndex) strlen(path), false);
+    CFURLRef url;
     audio_mf_decoder* d;
     ExtAudioFileRef file = NULL;
     AudioStreamBasicDescription source, client;
     SInt64 frames = 0;
     UInt32 size;
     OSStatus status;
+    void* mp3;
+    long long mp3_duration = 0;
 
+    if (audio_mp3_wants(l_path)) {
+        mp3 = audio_mp3_open(l_path, l_rate, l_channels, &mp3_duration, l_float);
+        if (mp3) {
+            *l_duration = (LONGLONG) mp3_duration;
+            return mp3;
+        }
+    }
+    url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8*) path, (CFIndex) strlen(path), false);
     if (!url) return NULL;
     status = ExtAudioFileOpenURL(url, &file);
     CFRelease(url);
@@ -73,6 +87,7 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
         ExtAudioFileDispose(file);
         return NULL;
     }
+    d->kind = 0;
     d->file = file;
     d->rate = (int) source.mSampleRate;
     d->channels = (int) source.mChannelsPerFrame;
@@ -88,9 +103,11 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
 /* 1 with `*l_got' bytes, 0 at the end of the file, -1 on an error. */
 static int audio_mf_read(void* l_handle, unsigned char* l_out, int l_cap, int* l_got) {
     audio_mf_decoder* d = (audio_mf_decoder*) l_handle;
-    UInt32 frames = (UInt32) (l_cap / (d->channels * d->sample_bytes));
+    UInt32 frames;
     AudioBufferList list;
 
+    if (audio_mp3_is_handle(l_handle)) return audio_mp3_read(l_handle, l_out, l_cap, l_got);
+    frames = (UInt32) (l_cap / (d->channels * d->sample_bytes));
     *l_got = 0;
     list.mNumberBuffers = 1;
     list.mBuffers[0].mNumberChannels = (UInt32) d->channels;
@@ -105,7 +122,9 @@ static int audio_mf_read(void* l_handle, unsigned char* l_out, int l_cap, int* l
 
 static int audio_mf_seek(void* l_handle, LONGLONG l_at) {
     audio_mf_decoder* d = (audio_mf_decoder*) l_handle;
-    SInt64 frame = (SInt64) ((double) l_at / 1.0e7 * d->rate);
+    SInt64 frame;
+    if (audio_mp3_is_handle(l_handle)) return audio_mp3_seek(l_handle, (long long) l_at);
+    frame = (SInt64) ((double) l_at / 1.0e7 * d->rate);
     if (ExtAudioFileSeek(d->file, frame) != noErr) return 0;
     d->cursor = frame;
     return 1;
@@ -114,12 +133,17 @@ static int audio_mf_seek(void* l_handle, LONGLONG l_at) {
 static LONGLONG audio_mf_position(void* l_handle) {
     audio_mf_decoder* d = (audio_mf_decoder*) l_handle;
     SInt64 frame = 0;
+    if (audio_mp3_is_handle(l_handle)) return (LONGLONG) audio_mp3_position(l_handle);
     if (ExtAudioFileTell(d->file, &frame) != noErr) return 0;
     return (LONGLONG) ((double) frame / d->rate * 1.0e7);
 }
 
 static void audio_mf_close(void* l_handle) {
     audio_mf_decoder* d = (audio_mf_decoder*) l_handle;
+    if (audio_mp3_is_handle(l_handle)) {
+        audio_mp3_close(l_handle);
+        return;
+    }
     ExtAudioFileDispose(d->file);
     free(d);
 }

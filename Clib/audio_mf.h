@@ -49,6 +49,7 @@
 #pragma pop_macro("WINVER")
 
 #include "audio_wav_declared.h"
+#include "audio_mp3_dr.h"
 
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")
@@ -56,6 +57,7 @@
 #pragma comment(lib, "ole32.lib")
 
 typedef struct {
+    int kind;                 /* 0: a Media Foundation handle (AUDIO_MP3_KIND marks an MP3 one) */
     IMFSourceReader* reader;
     int rate;
     int channels;
@@ -88,7 +90,7 @@ static int audio_mf_start(void) {
 /* Open `l_path' for 16-bit PCM (`l_float' 0) or for 32-bit IEEE float samples
    (`l_float' 1), at the file's own rate and channels; NULL when Windows cannot
    decode it. */
-static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, LONGLONG* l_duration, int l_float) {
+static void* audio_mf_native_open(const wchar_t* l_path, int* l_rate, int* l_channels, LONGLONG* l_duration, int l_float) {
     audio_mf_decoder* l_d;
     IMFSourceReader* l_reader = NULL;
     IMFMediaType* l_want = NULL;
@@ -161,7 +163,7 @@ static int audio_mf_take_pending(audio_mf_decoder* l_d, unsigned char* l_out, in
 /* Decoded bytes into `l_out' (room for `l_cap' bytes, a whole number of
    frames; 16-bit integer or 32-bit float samples as opened). 1 with `*l_got'
    bytes, 0 at the end, -1 on an error. */
-static int audio_mf_read(void* l_handle, unsigned char* l_out, int l_cap, int* l_got) {
+static int audio_mf_native_read(void* l_handle, unsigned char* l_out, int l_cap, int* l_got) {
     audio_mf_decoder* l_d = (audio_mf_decoder*)l_handle;
     IMFSample* l_sample = NULL;
     IMFMediaBuffer* l_buffer = NULL;
@@ -225,7 +227,7 @@ static int audio_mf_read(void* l_handle, unsigned char* l_out, int l_cap, int* l
 }
 
 /* Move to `l_at' (100-nanosecond units). 1 when the reader moved. */
-static int audio_mf_seek(void* l_handle, LONGLONG l_at) {
+static int audio_mf_native_seek(void* l_handle, LONGLONG l_at) {
     audio_mf_decoder* l_d = (audio_mf_decoder*)l_handle;
     PROPVARIANT l_var;
     HRESULT l_hr;
@@ -244,16 +246,56 @@ static int audio_mf_seek(void* l_handle, LONGLONG l_at) {
     return 1;
 }
 
-static LONGLONG audio_mf_position(void* l_handle) {
+static LONGLONG audio_mf_native_position(void* l_handle) {
     return l_handle ? ((audio_mf_decoder*)l_handle)->position : 0;
 }
 
-static void audio_mf_close(void* l_handle) {
+static void audio_mf_native_close(void* l_handle) {
     audio_mf_decoder* l_d = (audio_mf_decoder*)l_handle;
     if (!l_d) return;
     if (l_d->reader) IMFSourceReader_Release(l_d->reader);
     free(l_d->pending);
     free(l_d);
+}
+
+/* MP3 is decoded by dr_mp3 on every platform (audio_mp3_dr.h): Media Foundation
+   keeps the encoder delay and padding. Everything else, and an MP3 dr_mp3
+   cannot open, goes to Media Foundation. */
+static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, LONGLONG* l_duration, int l_float) {
+    void* l_handle = NULL;
+    long long l_time = 0;
+    if (!l_path) return NULL;
+    if (audio_mp3_wants(l_path)) {
+        l_handle = audio_mp3_open(l_path, l_rate, l_channels, &l_time, l_float);
+        if (l_handle) {
+            *l_duration = (LONGLONG) l_time;
+            return l_handle;
+        }
+    }
+    return audio_mf_native_open(l_path, l_rate, l_channels, l_duration, l_float);
+}
+
+static int audio_mf_read(void* l_handle, unsigned char* l_out, int l_cap, int* l_got) {
+    if (audio_mp3_is_handle(l_handle)) return audio_mp3_read(l_handle, l_out, l_cap, l_got);
+    return audio_mf_native_read(l_handle, l_out, l_cap, l_got);
+}
+
+static int audio_mf_seek(void* l_handle, LONGLONG l_at) {
+    if (audio_mp3_is_handle(l_handle)) return audio_mp3_seek(l_handle, (long long) l_at);
+    return audio_mf_native_seek(l_handle, l_at);
+}
+
+static LONGLONG audio_mf_position(void* l_handle) {
+    if (audio_mp3_is_handle(l_handle)) return (LONGLONG) audio_mp3_position(l_handle);
+    return audio_mf_native_position(l_handle);
+}
+
+static void audio_mf_close(void* l_handle) {
+    if (audio_mp3_is_handle(l_handle)) {
+        audio_mp3_close(l_handle);
+    } else {
+        audio_mf_native_close(l_handle);
+    }
 }
 
 #endif /* platform */

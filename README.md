@@ -29,7 +29,7 @@ SIMPLE_AUDIO provides low-latency audio playback and recording using the system 
 - **WAV file loading** - Load audio from WAV files (PCM format)
 - **Sine wave generation** - Built-in test signal generation
 
-Uses inline C externals - no external DLLs required. Linux builds need the PulseAudio client headers (`libpulse-dev`).
+Uses inline C externals - no external DLLs required. Linux builds need the PulseAudio client headers (`libpulse-dev`) and FFmpeg's (`libavformat-dev libavcodec-dev libavutil-dev`).
 
 ## Quick Start
 
@@ -119,7 +119,7 @@ end
 
 `AUDIO_DECODER` reads a file a chunk at a time: on Windows, whatever Media
 Foundation decodes (MP3, AAC/M4A, WMA, WAV); on macOS, the formats Core Audio
-reads (through ExtAudioFile); on Linux, WAV and MP3 only; `AUDIO_FILE_PLAYER` streams it,
+reads (through ExtAudioFile); on Linux, whatever FFmpeg decodes (1.3.0); `AUDIO_FILE_PLAYER` streams it,
 with `pause`, `seek` (which drops what the device still holds), `volume`,
 `position_seconds`, `on_finished` and `last_error` (1.1.1).
 
@@ -162,7 +162,7 @@ do
 end
 ```
 
-| | Windows (WASAPI + Media Foundation) | Linux (PulseAudio + dr_wav/dr_mp3) | macOS (AudioQueue + ExtAudioFile) |
+| | Windows (WASAPI + Media Foundation) | Linux (PulseAudio + dr_wav/dr_mp3/FFmpeg) | macOS (AudioQueue + ExtAudioFile) |
 |---|---|---|---|
 | Float decode | yes | yes | yes |
 | End versus error | yes; a WAV cut short of its header is an error | yes; same rule for WAV, MP3 has no such check | yes; same rule for WAV |
@@ -254,7 +254,7 @@ export SIMPLE_EIFFEL=$HOME/simple_eiffel
 - ole32.lib, uuid.lib (Windows system libraries, linked automatically)
 - mfplat.lib, mfreadwrite.lib, mfuuid.lib (Media Foundation, linked by `audio_mf.h`; Windows 7 or later)
 - macOS: CoreAudio, AudioToolbox and CoreFoundation frameworks (linked automatically)
-- Linux: libpulse (install `libpulse-dev` to build)
+- Linux: libpulse and FFmpeg's libavformat, libavcodec and libavutil (install `libpulse-dev libavformat-dev libavcodec-dev libavutil-dev` to build)
 
 ## API Reference
 
@@ -337,7 +337,8 @@ export SIMPLE_EIFFEL=$HOME/simple_eiffel
 - **Channels**: 1-8 (mono, stereo, surround)
 - **Bit depths**: 8, 16, 24, 32 (PCM)
 - **WAV files**: PCM format only (no compression)
-- **Compressed files** (1.1.0): MP3, AAC/M4A, WMA and anything else Windows or macOS decodes; WAV and MP3 on Linux; through `AUDIO_DECODER`
+- **Compressed files** (1.1.0): MP3, AAC/M4A, WMA and anything else Windows or macOS decodes, and anything FFmpeg decodes on Linux (1.3.0); through `AUDIO_DECODER`
+- **The sound of a video file** (1.3.0): MP4, MOV, MKV and the rest open like any audio file; an MP4's edit list is honored on every platform, so its sound lines up with its pictures
 - **MP3 is decoded by dr_mp3 on every platform** (1.2.1)
 
 ## Platform Support

@@ -166,7 +166,9 @@ static int audio_mf_seek(void* l_handle, LONGLONG l_at) {
     audio_mf_decoder* d = (audio_mf_decoder*) l_handle;
     SInt64 frame;
     if (audio_mp3_is_handle(l_handle)) return audio_mp3_seek(l_handle, (long long) l_at);
-    frame = (SInt64) ((double) l_at / 1.0e7 * d->rate);
+    /* to the nearest frame: `l_at' is in 100-nanosecond units, already cut down, so frame 1 at
+       44.1 kHz arrives as 226 (226.76), and truncating it gave frame 0 */
+    frame = (SInt64) llround((double) l_at / 1.0e7 * d->rate);
     if (ExtAudioFileSeek(d->file, frame) != noErr) return 0;
     d->cursor = frame;
     return 1;

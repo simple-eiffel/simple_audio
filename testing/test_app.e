@@ -65,6 +65,8 @@ feature {NONE} -- Test Runners
 			run_test (agent lib_tests.test_end_of_stream_is_not_an_error, "test_end_of_stream_is_not_an_error")
 			run_test (agent lib_tests.test_play_position_advances_while_playing, "test_play_position_advances_while_playing")
 			run_test (agent lib_tests.test_stream_opens_at_the_callers_rate, "test_stream_opens_at_the_callers_rate")
+			run_test (agent lib_tests.test_mp4_sound_decodes_to_its_tone, "test_mp4_sound_decodes_to_its_tone")
+			run_test (agent lib_tests.test_mp4_seek_equals_one_shot_decode, "test_mp4_seek_equals_one_shot_decode")
 		end
 
 feature {NONE} -- Test Infrastructure

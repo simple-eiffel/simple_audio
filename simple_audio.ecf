@@ -39,7 +39,7 @@
 				<platform value="macintosh"/>
 			</condition>
 		</external_linker_flag>
-		<external_linker_flag value="-lpulse -lm">
+		<external_linker_flag value="-lpulse -lavformat -lavcodec -lavutil -lm">
 			<condition>
 				<platform value="unix"/>
 			</condition>

@@ -2,6 +2,30 @@
 
 All notable changes to simple_audio.
 
+## 1.3.0 - 2026-11-29
+
+The sound of an MP4 (or M4A, MOV, MKV, WebM, FLAC, Ogg...) opens on Linux, and it
+is the same frames at the same times on every platform. No exported feature
+changed.
+
+### Added
+- **Linux decodes every format FFmpeg does** (`Clib/audio_ffmpeg_linux.h`, through
+  libavformat, libavcodec and libavutil). WAV stays with dr_wav and MP3 with dr_mp3.
+  simple_drums plays a video's own sound beside its pictures. Building on Linux now
+  needs `libavformat-dev`, `libavcodec-dev` and `libavutil-dev`.
+
+### Fixed
+- **An MP4's sound started 23 milliseconds late on Windows.** Media Foundation
+  ignores the file's edit list, which cuts AAC's encoder delay and padding:
+  `testing/fixtures/tone_440_2s.mp4` (two seconds of 440 Hz) came out as 90,112
+  frames, the tone 1,024 frames late. `Clib/audio_mp4_edit.h` reads the edit list
+  and the Windows decoder drops the frames outside it; FFmpeg applies its start,
+  and Linux cuts at its end. Windows and Linux now give exactly 88,200 frames in
+  phase with frame 0.
+- **Seeking is exact to the frame on Windows.** A seek goes back 0.2 seconds and
+  drops the frames before the target, as on Linux; positions come from the times
+  Media Foundation stamps on its samples.
+
 ## 1.2.2 - 2026-11-29
 
 ### Fixed

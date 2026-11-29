@@ -895,6 +895,114 @@ feature -- Practice audio (1.2.0)
 			release_audio
 		end
 
+feature -- MP4 sound (1.3.0)
+
+	test_mp4_sound_decodes_to_its_tone
+			-- testing/fixtures/tone_440_2s.mp4 holds two seconds of 440 Hz, mono,
+			-- 44.1 kHz, as AAC beside a small video track. Every platform opens
+			-- its sound: Media Foundation on Windows, AVFoundation on macOS,
+			-- FFmpeg on Linux. The file's edit list cuts AAC's encoder delay and
+			-- padding, so exactly 88,200 frames come out on every platform (Media
+			-- Foundation ignores the list and gave 90,112, the tone 1,024 frames
+			-- late). The tone crosses zero about 1,760 times; at half a second it
+			-- is in phase with a sine that starts at frame 0 (1,024 frames late is
+			-- 1.37 radians off); a seek to 1 second lands there and leaves half.
+		local
+			d: AUDIO_FLOAT_DECODER
+			l_all: ARRAYED_LIST [REAL_32]
+			l_math: DOUBLE_MATH
+			l_frames, l_crossings, i: INTEGER
+			l_x, l_last, l_w, l_in, l_across: REAL_64
+			l_done: BOOLEAN
+		do
+			create d.make
+			assert ("opens " + d.last_error.to_string_8, d.open (mp4_fixture_path))
+			assert ("44.1 kHz: " + d.sample_rate.out, d.sample_rate = 44100)
+			assert ("mono: " + d.channels.out, d.channels = 1)
+			assert ("two seconds: " + d.duration_seconds.out, (d.duration_seconds - 2.0).abs < 0.03)
+			from until l_done loop
+				if attached d.read_float_chunk (4096) as al_chunk then
+					from i := 0 until i >= al_chunk.frame_count loop
+						l_x := al_chunk.item (i, 0)
+						if l_x.abs > 0.1 then
+							if l_last /= 0.0 and then (l_x > 0.0) /= (l_last > 0.0) then
+								l_crossings := l_crossings + 1
+							end
+							l_last := l_x
+						end
+						i := i + 1
+					end
+					l_frames := l_frames + al_chunk.frame_count
+				else
+					l_done := True
+				end
+			end
+			assert ("ended, not failed", d.is_end_of_stream and not d.has_error)
+			assert ("exactly 88,200 frames: " + l_frames.out, l_frames = 88200)
+			assert ("440 Hz: " + l_crossings.out + " zero crossings", (l_crossings - 1760).abs < 90)
+			l_all := decode_floats_of (mp4_fixture_path)
+			create l_math
+			from i := 22050 until i >= 26460 loop
+				l_x := l_all.i_th (i + 1)
+				l_w := 2.0 * l_math.pi * 440.0 * i / 44100.0
+				l_in := l_in + l_x * l_math.sine (l_w)
+				l_across := l_across + l_x * l_math.cosine (l_w)
+				i := i + 1
+			end
+			assert ("in phase with frame 0: " + l_in.out + ", " + l_across.out, l_in > 0.0 and l_across.abs < 0.1 * l_in)
+			assert ("seeks", d.seek (1.0))
+			assert ("at one second: " + d.position_seconds.out, (d.position_seconds - 1.0).abs < 0.001)
+			l_frames := 0
+			from l_done := False until l_done loop
+				if attached d.read_float_chunk (4096) as al_chunk then
+					l_frames := l_frames + al_chunk.frame_count
+				else
+					l_done := True
+				end
+			end
+			assert ("exactly half left: " + l_frames.out, l_frames = 44100)
+			d.close
+		end
+
+	test_mp4_seek_equals_one_shot_decode
+			-- A seek then a read gives the samples a one-shot decode holds from
+			-- that frame, within 0.001: at the start, inside the first AAC
+			-- packet, on packet boundaries, in the middle and near the end.
+		local
+			l_all: ARRAYED_LIST [REAL_32]
+			d: AUDIO_FLOAT_DECODER
+			l_starts: ARRAY [INTEGER]
+			l_start, k, l_bad: INTEGER
+			l_a, l_b: REAL_64
+		do
+			l_all := decode_floats_of (mp4_fixture_path)
+			assert ("one-shot decode: " + l_all.count.out, l_all.count > 87000)
+			l_starts := <<0, 1, 1023, 1024, 22050, 44100, l_all.count - 100>>
+			create d.make
+			assert ("opens", d.open (mp4_fixture_path))
+			across l_starts as ic loop
+				l_start := ic
+				assert ("seeks to " + l_start.out, d.seek (l_start / 44100.0))
+				assert ("lands on frame " + l_start.out + ": " + d.position_seconds.out, (d.position_seconds * 44100.0).rounded = l_start)
+				if attached d.read_float_chunk (4096) as al_chunk then
+					assert ("chunk from " + l_start.out + ": " + al_chunk.frame_count.out, al_chunk.frame_count > 0 and al_chunk.frame_count <= l_all.count - l_start)
+					l_bad := 0
+					from k := 0 until k >= al_chunk.frame_count loop
+						l_a := al_chunk.item (k, 0)
+						l_b := l_all.i_th (l_start + k + 1)
+						if (l_a - l_b).abs > 0.001 then
+							l_bad := l_bad + 1
+						end
+						k := k + 1
+					end
+					assert ("samples from " + l_start.out + " equal the one-shot decode: " + l_bad.out + " differ", l_bad = 0)
+				else
+					assert ("chunk after seek to " + l_start.out, False)
+				end
+			end
+			d.close
+		end
+
 feature {NONE} -- Practice audio helpers
 
 	expected_sample (a_frame, a_channel: INTEGER): REAL_32
@@ -1016,6 +1124,12 @@ feature {NONE} -- Fixtures
 
 	decode_fixture_floats: ARRAYED_LIST [REAL_32]
 			-- Every sample of the MP3 fixture, one-shot, through AUDIO_FLOAT_DECODER.
+		do
+			Result := decode_floats_of (fixture_path)
+		end
+
+	decode_floats_of (a_path: STRING_32): ARRAYED_LIST [REAL_32]
+			-- Every sample of channel 0 of the file at `a_path', one-shot, through AUDIO_FLOAT_DECODER.
 		local
 			d: AUDIO_FLOAT_DECODER
 			l_done: BOOLEAN
@@ -1023,7 +1137,7 @@ feature {NONE} -- Fixtures
 		do
 			create Result.make (90000)
 			create d.make
-			if d.open (fixture_path) then
+			if d.open (a_path) then
 				from until l_done loop
 					if attached d.read_float_chunk (4096) as al_chunk then
 						from k := 0 until k >= al_chunk.frame_count loop
@@ -1095,6 +1209,12 @@ feature {NONE} -- Fixtures
 			-- The 440 Hz MP3, by an absolute path.
 		do
 			Result := (create {EXECUTION_ENVIRONMENT}).current_working_path.extended ("testing").extended ("fixtures").extended ("tone_440_2s.mp3").name
+		end
+
+	mp4_fixture_path: STRING_32
+			-- The 440 Hz tone as AAC in an MP4 beside a video track, by an absolute path.
+		do
+			Result := (create {EXECUTION_ENVIRONMENT}).current_working_path.extended ("testing").extended ("fixtures").extended ("tone_440_2s.mp4").name
 		end
 
 end

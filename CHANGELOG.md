@@ -20,8 +20,12 @@ changed.
   `testing/fixtures/tone_440_2s.mp4` (two seconds of 440 Hz) came out as 90,112
   frames, the tone 1,024 frames late. `Clib/audio_mp4_edit.h` reads the edit list
   and the Windows decoder drops the frames outside it; FFmpeg applies its start,
-  and Linux cuts at its end. Windows and Linux now give exactly 88,200 frames in
-  phase with frame 0.
+  and Linux cuts at its end. ExtAudioFile on macOS already trimmed them. Every
+  platform now gives exactly 88,200 frames in phase with frame 0 (33/0 on
+  Windows, Linux and macOS).
+- **A seek landed one frame early on macOS and for a WAV on Linux.** A time in
+  100-nanosecond units arrives cut down (frame 1 at 44.1 kHz is 226, not
+  226.76), and truncating it gave frame 0. Both now round to the nearest frame.
 - **Seeking is exact to the frame on Windows.** A seek goes back 0.2 seconds and
   drops the frames before the target, as on Linux; positions come from the times
   Media Foundation stamps on its samples.

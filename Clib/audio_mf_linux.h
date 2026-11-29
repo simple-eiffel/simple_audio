@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <math.h>
 
 #define DRWAV_API static
 #define DRWAV_PRIVATE static
@@ -117,7 +118,7 @@ static int audio_mf_seek(void* l_handle, LONGLONG l_at) {
 
     if (audio_mp3_is_handle(l_handle)) return audio_mp3_seek(l_handle, (long long) l_at);
     if (audio_ff_is_handle(l_handle)) return audio_ff_seek(l_handle, (long long) l_at);
-    frame = (unsigned long long) ((double) l_at / 1.0e7 * (double) d->rate);
+    frame = (unsigned long long) llround((double) l_at / 1.0e7 * (double) d->rate);   /* the nearest frame: `l_at' arrives cut down */
     done = drwav_seek_to_pcm_frame(&d->wav, frame) ? 1 : 0;
     if (done) d->cursor = frame;
     return done;

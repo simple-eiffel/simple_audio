@@ -2,6 +2,18 @@
 
 All notable changes to simple_audio.
 
+## 1.2.2 - 2026-11-29
+
+### Fixed
+- **simple_audio and the system file dialog in one program (Windows).** ISE compiles C for
+  Windows 2000. `audio_bridge.h` included the WASAPI headers at that target, which pulled in
+  `shtypes.h` without `COMDLG_FILTERSPEC`; simple_shell's Open dialog, included later in the
+  same generated C file, then failed to compile (found by simple_drums' window). Both Windows
+  headers now raise `WINVER`, `_WIN32_WINNT` and `NTDDI_VERSION` to Windows 10 around their
+  own includes only (push and pop, as `audio_mf.h` already did for the first two). The
+  hand-written KSJACK declarations are gone: `ksmedia.h` gives them at that target. No
+  exported feature changed; only Windows C headers changed.
+
 ## 1.2.1 - 2026-11-28
 
 MP3 is decoded by dr_mp3 on every platform, so a song has the same length and

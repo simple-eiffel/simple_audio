@@ -18,48 +18,28 @@
 
 #include <windows.h>
 
-/* Forward-declare kernel streaming types needed by devicetopology.h
-   (pulled in via mmdeviceapi.h) when WIN32_LEAN_AND_MEAN is defined */
-#ifndef __KSJACK_DESCRIPTION__
-#define __KSJACK_DESCRIPTION__
-typedef struct _tagKSJACK_DESCRIPTION {
-    DWORD ChannelMapping;
-    DWORD Color;
-    DWORD ConnectionType;
-    DWORD GeoLocation;
-    DWORD GenLocation;
-    DWORD PortConnection;
-    BOOL  IsConnected;
-} KSJACK_DESCRIPTION, *PKSJACK_DESCRIPTION;
-#endif
-
-#ifndef __KSJACK_DESCRIPTION2__
-#define __KSJACK_DESCRIPTION2__
-typedef struct _tagKSJACK_DESCRIPTION2 {
-    DWORD DeviceStateInfo;
-    DWORD JackCapabilities;
-} KSJACK_DESCRIPTION2, *PKSJACK_DESCRIPTION2;
-#endif
-
-#ifndef __KSJACK_SINK_INFORMATION__
-#define __KSJACK_SINK_INFORMATION__
-typedef struct _tagKSJACK_SINK_INFORMATION {
-    DWORD ConnType;
-    WORD  ManufacturerId;
-    WORD  ProductId;
-    WORD  AudioLatency;
-    BOOL  HDCPCapable;
-    BOOL  AICapable;
-    UCHAR SinkDescriptionLength;
-    WCHAR SinkDescription[32];
-    GUID  PortId;
-} KSJACK_SINK_INFORMATION, *PKSJACK_SINK_INFORMATION;
-#endif
-
+/* ISE compiles C for Windows 2000 (_WIN32_WINNT 0x0500, so NTDDI_VERSION 0x05000000). Raise the
+   SDK target for these includes only, as audio_mf.h does, so they and the headers they pull in
+   (devicetopology.h, ksmedia.h, propsys.h, shtypes.h) see Windows 10. Before 1.2.2 this header
+   declared the KSJACK types itself and included these at the old target; shtypes.h then came in
+   without COMDLG_FILTERSPEC, and a program that also used the system file dialog
+   (simple_shell_file_dialogs.h) failed to compile. */
+#pragma push_macro("WINVER")
+#pragma push_macro("_WIN32_WINNT")
+#pragma push_macro("NTDDI_VERSION")
+#undef WINVER
+#undef _WIN32_WINNT
+#undef NTDDI_VERSION
+#define WINVER 0x0A00
+#define _WIN32_WINNT 0x0A00
+#define NTDDI_VERSION 0x0A000000
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
+#pragma pop_macro("NTDDI_VERSION")
+#pragma pop_macro("_WIN32_WINNT")
+#pragma pop_macro("WINVER")
 #include <initguid.h>
 #include <math.h>
 

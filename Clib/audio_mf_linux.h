@@ -6,7 +6,8 @@
  * parameter that AUDIO_DECODER declares for Windows. Times are in 100-nanosecond
  * units, as Media Foundation's are.
  *
- * dr_wav.h and dr_mp3.h are mackron/dr_libs at commit 35b5c392cc15, under public
+ * MP3 goes through audio_mp3_dr.h, the same code on every platform. dr_wav.h
+ * and dr_mp3.h are mackron/dr_libs at commit 35b5c392cc15, under public
  * domain or MIT-0. They need no install. Windows and macOS open more formats,
  * through the system's own decoders; Linux opens these two.
  *
@@ -20,22 +21,19 @@
 #include <string.h>
 #include <wchar.h>
 
-#define DRMP3_API static
-#define DRMP3_PRIVATE static
 #define DRWAV_API static
 #define DRWAV_PRIVATE static
-#define DR_MP3_IMPLEMENTATION
 #define DR_WAV_IMPLEMENTATION
-#include "dr_mp3.h"
+#include "audio_mp3_dr.h"
 #include "dr_wav.h"
 #include "audio_wav_declared.h"
 
 typedef long long LONGLONG;
 
 typedef struct {
+    int kind;                    /* 0: a WAV handle (AUDIO_MP3_KIND marks an MP3 one) */
     int is_wav;
     drwav wav;
-    drmp3 mp3;
     int rate;
     int channels;
     int is_float;                /* 32-bit float samples, else 16-bit integer */
@@ -45,9 +43,19 @@ typedef struct {
 
 static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, LONGLONG* l_duration, int l_float) {
     const char* path = (const char*) l_path;
-    audio_mf_decoder* d = (audio_mf_decoder*) calloc(1, sizeof(audio_mf_decoder));
+    audio_mf_decoder* d;
     unsigned long long frames;
+    void* mp3;
+    long long mp3_duration = 0;
 
+    if (audio_mp3_wants(l_path)) {
+        mp3 = audio_mp3_open(l_path, l_rate, l_channels, &mp3_duration, l_float);
+        if (mp3) {
+            *l_duration = (LONGLONG) mp3_duration;
+            return mp3;
+        }
+    }
+    d = (audio_mf_decoder*) calloc(1, sizeof(audio_mf_decoder));
     if (!d) return NULL;
     d->is_float = l_float ? 1 : 0;
     if (drwav_init_file(&d->wav, path, NULL)) {
@@ -57,13 +65,12 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
         frames = d->wav.totalPCMFrameCount;
         d->total = audio_wav_declared_frames(path);   /* the header's promise: a cut file is an error */
         if (d->total == 0) d->total = frames;
-    } else if (drmp3_init_file(&d->mp3, path, NULL)) {
-        d->rate = (int) d->mp3.sampleRate;
-        d->channels = (int) d->mp3.channels;
-        frames = drmp3_get_pcm_frame_count(&d->mp3);
     } else {
         free(d);
-        return NULL;
+        /* last chance: an MP3 that neither its name nor its first bytes gave away */
+        mp3 = audio_mp3_open(l_path, l_rate, l_channels, &mp3_duration, l_float);
+        if (mp3) *l_duration = (LONGLONG) mp3_duration;
+        return mp3;
     }
     *l_rate = d->rate;
     *l_channels = d->channels;
@@ -76,18 +83,16 @@ static void* audio_mf_open(const wchar_t* l_path, int* l_rate, int* l_channels, 
    not an end. */
 static int audio_mf_read(void* l_handle, unsigned char* l_out, int l_cap, int* l_got) {
     audio_mf_decoder* d = (audio_mf_decoder*) l_handle;
-    int sample_bytes = d->is_float ? 4 : 2;
-    unsigned long long want = (unsigned long long) l_cap / (unsigned long long) (d->channels * sample_bytes);
+    int sample_bytes;
+    unsigned long long want;
     unsigned long long frames;
 
+    if (audio_mp3_is_handle(l_handle)) return audio_mp3_read(l_handle, l_out, l_cap, l_got);
+    sample_bytes = d->is_float ? 4 : 2;
+    want = (unsigned long long) l_cap / (unsigned long long) (d->channels * sample_bytes);
     *l_got = 0;
-    if (d->is_wav) {
-        frames = d->is_float ? drwav_read_pcm_frames_f32(&d->wav, want, (float*) l_out)
-                             : drwav_read_pcm_frames_s16(&d->wav, want, (drwav_int16*) l_out);
-    } else {
-        frames = d->is_float ? drmp3_read_pcm_frames_f32(&d->mp3, want, (float*) l_out)
-                             : drmp3_read_pcm_frames_s16(&d->mp3, want, (drmp3_int16*) l_out);
-    }
+    frames = d->is_float ? drwav_read_pcm_frames_f32(&d->wav, want, (float*) l_out)
+                         : drwav_read_pcm_frames_s16(&d->wav, want, (drwav_int16*) l_out);
     if (frames == 0) return (d->is_wav && d->cursor < d->total) ? -1 : 0;
     d->cursor += frames;
     *l_got = (int) frames * d->channels * sample_bytes;
@@ -96,30 +101,29 @@ static int audio_mf_read(void* l_handle, unsigned char* l_out, int l_cap, int* l
 
 static int audio_mf_seek(void* l_handle, LONGLONG l_at) {
     audio_mf_decoder* d = (audio_mf_decoder*) l_handle;
-    unsigned long long frame = (unsigned long long) ((double) l_at / 1.0e7 * (double) d->rate);
+    unsigned long long frame;
     int done;
 
-    if (d->is_wav) {
-        done = drwav_seek_to_pcm_frame(&d->wav, frame) ? 1 : 0;
-    } else {
-        done = drmp3_seek_to_pcm_frame(&d->mp3, frame) ? 1 : 0;
-    }
+    if (audio_mp3_is_handle(l_handle)) return audio_mp3_seek(l_handle, (long long) l_at);
+    frame = (unsigned long long) ((double) l_at / 1.0e7 * (double) d->rate);
+    done = drwav_seek_to_pcm_frame(&d->wav, frame) ? 1 : 0;
     if (done) d->cursor = frame;
     return done;
 }
 
 static LONGLONG audio_mf_position(void* l_handle) {
     audio_mf_decoder* d = (audio_mf_decoder*) l_handle;
+    if (audio_mp3_is_handle(l_handle)) return (LONGLONG) audio_mp3_position(l_handle);
     return (LONGLONG) ((double) d->cursor / (double) d->rate * 1.0e7);
 }
 
 static void audio_mf_close(void* l_handle) {
     audio_mf_decoder* d = (audio_mf_decoder*) l_handle;
-    if (d->is_wav) {
-        drwav_uninit(&d->wav);
-    } else {
-        drmp3_uninit(&d->mp3);
+    if (audio_mp3_is_handle(l_handle)) {
+        audio_mp3_close(l_handle);
+        return;
     }
+    drwav_uninit(&d->wav);
     free(d);
 }
 

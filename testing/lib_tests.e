@@ -251,9 +251,12 @@ feature -- Tests
 feature -- MP3 decoding and streaming (0.2.0, GW-25)
 
 	test_mp3_decodes_to_the_tone_it_holds
-			-- The fixture is two seconds of 440 Hz, mono, 44.1 kHz: Media
-			-- Foundation decodes it to that - about 88,200 frames crossing zero
-			-- about 1,760 times - and a seek to 1 second leaves about half.
+			-- The fixture is two seconds of 440 Hz, mono, 44.1 kHz. Its Info/LAME
+			-- tag says 78 MPEG frames of 1152 samples, less 576 of encoder delay
+			-- and 1080 of padding: exactly 88,200 frames, on every platform
+			-- (dr_mp3 decodes MP3 everywhere; Media Foundation kept the delay and
+			-- padding and gave 90,480). The tone crosses zero about 1,760 times,
+			-- and a seek to 1 second leaves exactly 44,100 frames.
 		local
 			d: AUDIO_DECODER
 			l_frames, l_crossings, i: INTEGER
@@ -264,7 +267,7 @@ feature -- MP3 decoding and streaming (0.2.0, GW-25)
 			assert ("opens " + d.last_error.to_string_8, d.open (fixture_path))
 			assert ("44.1 kHz", d.sample_rate = 44100)
 			assert ("mono", d.channels = 1)
-			assert ("two seconds: " + d.duration_seconds.out, (d.duration_seconds - 2.0).abs < 0.1)
+			assert ("two seconds exactly: " + d.duration_seconds.out, d.duration_seconds = 2.0)
 			from until l_done loop
 				if attached d.read_chunk (4096) as al_chunk then
 					from i := 0 until i >= al_chunk.frame_count loop
@@ -284,10 +287,10 @@ feature -- MP3 decoding and streaming (0.2.0, GW-25)
 				end
 			end
 			assert ("at the end", d.is_at_end)
-			assert ("about 88,200 frames: " + l_frames.out, (l_frames - 88200).abs < 3000)
+			assert ("exactly 88,200 frames: " + l_frames.out, l_frames = 88200)
 			assert ("440 Hz: " + l_crossings.out + " zero crossings", (l_crossings - 1760).abs < 90)
 			assert ("seeks", d.seek (1.0))
-			assert ("from one second: " + d.position_seconds.out, (d.position_seconds - 1.0).abs < 0.05)
+			assert ("from one second: " + d.position_seconds.out, d.position_seconds = 1.0)
 			l_frames := 0
 			from l_done := False until l_done loop
 				if attached d.read_chunk (4096) as al_chunk then
@@ -296,9 +299,200 @@ feature -- MP3 decoding and streaming (0.2.0, GW-25)
 					l_done := True
 				end
 			end
-			assert ("about half left: " + l_frames.out, (l_frames - 44100).abs < 3000)
+			assert ("exactly half left: " + l_frames.out, l_frames = 44100)
 			d.close
 			assert ("closed", not d.is_open)
+		end
+
+	test_mp3_float_decode_is_exact
+			-- The float decoder reads the fixture to the same exact shape as the
+			-- 16-bit one: 88,200 frames, 44,100 Hz, mono, 2.0 seconds, the end
+			-- reported as an end and not an error. The samples go to
+			-- testing/output/mp3_float_<platform>.f32 for tools/compare_f32.py.
+		local
+			d: AUDIO_FLOAT_DECODER
+			l_all: ARRAYED_LIST [REAL_32]
+			l_file: RAW_FILE
+			l_done: BOOLEAN
+			i: INTEGER
+		do
+			l_all := decode_fixture_floats
+			assert ("exactly 88,200 frames: " + l_all.count.out, l_all.count = 88200)
+			create d.make
+			assert ("opens " + d.last_error.to_string_8, d.open (fixture_path))
+			assert ("44,100 Hz", d.sample_rate = 44100)
+			assert ("mono", d.channels = 1)
+			assert ("two seconds exactly: " + d.duration_seconds.out, d.duration_seconds = 2.0)
+			from until l_done loop
+				l_done := d.read_float_chunk (4096) = Void
+			end
+			assert ("ended, not failed", d.is_end_of_stream and not d.has_error)
+			d.close
+			create l_file.make_with_name (output_directory + "/mp3_float_" + platform_name + ".f32")
+			l_file.open_write
+			from i := 1 until i > l_all.count loop
+				l_file.put_real (l_all.i_th (i))
+				i := i + 1
+			end
+			l_file.close
+		end
+
+	test_mp3_seek_equals_one_shot_decode
+			-- A seek to frame N then a read gives exactly the samples a one-shot
+			-- decode holds from frame N, for both decoders, at the frame
+			-- boundaries of the MPEG frames (1151, 1152) and the ends.
+		local
+			l_all: ARRAYED_LIST [REAL_32]
+			l_whole: ARRAYED_LIST [REAL_64]
+			d: AUDIO_FLOAT_DECODER
+			e: AUDIO_DECODER
+			l_starts: ARRAY [INTEGER]
+			l_start, k: INTEGER
+			l_ok: BOOLEAN
+		do
+			l_all := decode_fixture_floats
+			l_whole := decode_fixture_samples
+			assert ("one-shot frames", l_all.count = 88200 and l_whole.count = 88200)
+			l_starts := <<0, 1, 1151, 1152, 44100, 88199>>
+			create d.make
+			assert ("float opens", d.open (fixture_path))
+			create e.make
+			assert ("16-bit opens", e.open (fixture_path))
+			across l_starts as ic loop
+				l_start := ic
+				assert ("float seeks to " + l_start.out, d.seek (l_start / 44100.0))
+				assert ("float lands on frame " + l_start.out + ": " + d.position_seconds.out, (d.position_seconds * 44100.0).rounded = l_start)
+				if attached d.read_float_chunk (4096) as al_chunk then
+					assert ("float chunk covers the tail from " + l_start.out, al_chunk.frame_count = (88200 - l_start).min (4096))
+					l_ok := True
+					from k := 0 until k >= al_chunk.frame_count loop
+						if al_chunk.item (k, 0) /= l_all.i_th (l_start + k + 1) then
+							l_ok := False
+						end
+						k := k + 1
+					end
+					assert ("float samples from " + l_start.out + " equal the one-shot decode", l_ok)
+				else
+					assert ("float chunk after seek to " + l_start.out, False)
+				end
+				assert ("16-bit seeks to " + l_start.out, e.seek (l_start / 44100.0))
+				if attached e.read_chunk (4096) as al_chunk then
+					assert ("16-bit chunk covers the tail from " + l_start.out, al_chunk.frame_count = (88200 - l_start).min (4096))
+					l_ok := True
+					from k := 0 until k >= al_chunk.frame_count loop
+						if al_chunk.sample_at (k, 0) /= l_whole.i_th (l_start + k + 1) then
+							l_ok := False
+						end
+						k := k + 1
+					end
+					assert ("16-bit samples from " + l_start.out + " equal the one-shot decode", l_ok)
+				else
+					assert ("16-bit chunk after seek to " + l_start.out, False)
+				end
+			end
+			d.close
+			e.close
+		end
+
+	test_mp3_opens_a_non_ascii_path
+			-- A copy of the fixture in a folder and file named with e-acute and a
+			-- Hebrew letter opens and decodes to the same 88,200 frames.
+		local
+			l_dir_name, l_file_name: STRING_32
+			l_dir: DIRECTORY
+			l_path: PATH
+			l_in, l_out: RAW_FILE
+			l_bytes: MANAGED_POINTER
+			d: AUDIO_DECODER
+			l_frames: INTEGER
+			l_done: BOOLEAN
+		do
+			create l_dir_name.make_empty
+			l_dir_name.append_string_general ("mp3_")
+			l_dir_name.append_character ((233).to_character_32)
+			l_dir_name.append_character ((1488).to_character_32)
+			create l_file_name.make_empty
+			l_file_name.append_string_general ("tone_")
+			l_file_name.append_character ((233).to_character_32)
+			l_file_name.append_character ((1488).to_character_32)
+			l_file_name.append_string_general (".mp3")
+			create l_path.make_from_string (scratch_directory)
+			l_path := l_path.extended (l_dir_name)
+			create l_dir.make_with_path (l_path)
+			if not l_dir.exists then
+				l_dir.recursive_create_dir
+			end
+			l_path := l_path.extended (l_file_name)
+			create l_in.make_with_name (fixture_path)
+			l_in.open_read
+			create l_bytes.make (l_in.count)
+			l_in.read_to_managed_pointer (l_bytes, 0, l_in.count)
+			l_in.close
+			create l_out.make_with_path (l_path)
+			l_out.open_write
+			l_out.put_managed_pointer (l_bytes, 0, l_bytes.count)
+			l_out.close
+			create d.make
+			assert ("non-ASCII path opens: " + d.last_error.to_string_8, d.open (l_path.name))
+			assert ("44,100 Hz mono", d.sample_rate = 44100 and d.channels = 1)
+			assert ("two seconds exactly", d.duration_seconds = 2.0)
+			from until l_done loop
+				if attached d.read_chunk (4096) as al_chunk then
+					l_frames := l_frames + al_chunk.frame_count
+				else
+					l_done := True
+				end
+			end
+			assert ("exactly 88,200 frames: " + l_frames.out, l_frames = 88200)
+			d.close
+			create l_out.make_with_path (l_path)
+			l_out.delete
+			l_dir.delete
+		end
+
+	test_mp3_named_files_that_are_not_mp3
+			-- A text file named .mp3 fails to open with a message and no crash;
+			-- a WAV file named .mp3 still opens, through the platform decoder.
+		local
+			l_buffer: AUDIO_FLOAT_BUFFER
+			d: AUDIO_DECODER
+			f: AUDIO_FLOAT_DECODER
+			l_text, l_wav: STRING_32
+			l_frames, l_frame: INTEGER
+			l_done: BOOLEAN
+		do
+			l_text := scratch_path ("not_audio.mp3")
+			write_text_file (l_text, "This is not an MP3, it is a line of text pretending to be one. It has no frame sync at all.")
+			create d.make
+			assert ("text file does not open", not d.open (l_text))
+			assert ("has_error", d.has_error)
+			assert ("a message: " + d.last_error.to_string_8, not d.last_error.is_empty)
+			assert ("not open", not d.is_open)
+			create f.make
+			assert ("text file does not open as float", not f.open (l_text))
+			assert ("float has_error and a message", f.has_error and not f.last_error.is_empty)
+			l_wav := scratch_path ("wav_named_mp3.mp3")
+			create l_buffer.make (4410, 2, 44100)
+			from l_frame := 0 until l_frame >= 4410 loop
+				l_buffer.put (expected_sample (l_frame, 0), l_frame, 0)
+				l_buffer.put (expected_sample (l_frame, 1), l_frame, 1)
+				l_frame := l_frame + 1
+			end
+			l_buffer.save_to_wav (l_wav)
+			assert ("wav saved " + l_buffer.last_error, l_buffer.is_saved)
+			create d.make
+			assert ("WAV named .mp3 opens: " + d.last_error.to_string_8, d.open (l_wav))
+			assert ("own rate and channels", d.sample_rate = 44100 and d.channels = 2)
+			from until l_done loop
+				if attached d.read_chunk (1000) as al_chunk then
+					l_frames := l_frames + al_chunk.frame_count
+				else
+					l_done := True
+				end
+			end
+			assert ("every frame of the WAV: " + l_frames.out, l_frames = 4410)
+			assert ("ended, not failed", d.is_end_of_stream and not d.has_error)
+			d.close
 		end
 
 	test_a_file_streams_into_a_sink
@@ -489,7 +683,7 @@ feature -- Practice audio (1.2.0)
 					l_done := True
 				end
 			end
-			assert ("fixture frames: " + l_total.out, (l_total - 88200).abs < 3000)
+			assert ("fixture frames: " + l_total.out, l_total = 88200)
 			assert ("fixture tone is audible and in range: " + l_worst.out, l_worst > 0.1 and l_worst < 1.5)
 			d.close
 		end
@@ -819,6 +1013,81 @@ feature {NONE} -- Practice audio helpers
 		end
 
 feature {NONE} -- Fixtures
+
+	decode_fixture_floats: ARRAYED_LIST [REAL_32]
+			-- Every sample of the MP3 fixture, one-shot, through AUDIO_FLOAT_DECODER.
+		local
+			d: AUDIO_FLOAT_DECODER
+			l_done: BOOLEAN
+			k: INTEGER
+		do
+			create Result.make (90000)
+			create d.make
+			if d.open (fixture_path) then
+				from until l_done loop
+					if attached d.read_float_chunk (4096) as al_chunk then
+						from k := 0 until k >= al_chunk.frame_count loop
+							Result.extend (al_chunk.item (k, 0))
+							k := k + 1
+						end
+					else
+						l_done := True
+					end
+				end
+				d.close
+			end
+		end
+
+	decode_fixture_samples: ARRAYED_LIST [REAL_64]
+			-- Every sample of the MP3 fixture, one-shot, through AUDIO_DECODER.
+		local
+			d: AUDIO_DECODER
+			l_done: BOOLEAN
+			k: INTEGER
+		do
+			create Result.make (90000)
+			create d.make
+			if d.open (fixture_path) then
+				from until l_done loop
+					if attached d.read_chunk (4096) as al_chunk then
+						from k := 0 until k >= al_chunk.frame_count loop
+							Result.extend (al_chunk.sample_at (k, 0))
+							k := k + 1
+						end
+					else
+						l_done := True
+					end
+				end
+				d.close
+			end
+		end
+
+	output_directory: STRING_32
+			-- testing/output, created when missing (gitignored).
+		local
+			l_dir: DIRECTORY
+		do
+			Result := (create {EXECUTION_ENVIRONMENT}).current_working_path.extended ("testing").extended ("output").name
+			create l_dir.make_with_name (Result)
+			if not l_dir.exists then
+				l_dir.recursive_create_dir
+			end
+		end
+
+	platform_name: STRING
+			-- The operating system this run is on.
+		local
+			l_platform: PLATFORM
+		do
+			create l_platform
+			if l_platform.is_windows then
+				Result := "windows"
+			elseif l_platform.is_mac then
+				Result := "macos"
+			else
+				Result := "linux"
+			end
+		end
 
 	finished_count: INTEGER
 

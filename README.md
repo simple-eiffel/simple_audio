@@ -338,6 +338,7 @@ export SIMPLE_EIFFEL=$HOME/simple_eiffel
 - **Bit depths**: 8, 16, 24, 32 (PCM)
 - **WAV files**: PCM format only (no compression)
 - **Compressed files** (1.1.0): MP3, AAC/M4A, WMA and anything else Windows or macOS decodes; WAV and MP3 on Linux; through `AUDIO_DECODER`
+- **MP3 is decoded by dr_mp3 on every platform** (1.2.1)
 
 ## Platform Support
 
@@ -346,6 +347,20 @@ export SIMPLE_EIFFEL=$HOME/simple_eiffel
 - **Linux**: PulseAudio (PipeWire works through it). No devices are listed without a running sound server.
 
 Peak level reads 0 on macOS and Linux.
+
+### MP3 is the same on every platform
+
+MP3 is decoded by the bundled dr_mp3 (`Clib/audio_mp3_dr.h`) on Windows, Linux
+and macOS; Media Foundation and ExtAudioFile decode every other format. The
+reason is length. An encoder adds silence at the start (delay) and end
+(padding) of an MP3, and the file's Info/LAME tag records how much to trim.
+Media Foundation does not trim it: the 2-second test tone decoded to 90,480
+frames on Windows against the 88,200 the tag specifies, so a song started late
+and ran long. dr_mp3 trims it, so the tone is exactly 88,200 frames, 44,100 Hz,
+2.0 seconds on all three, and the float samples match to the last bit.
+Code that times audio against a song (a drum trainer, a click track) sees the
+same timing everywhere. A file named `.mp3` that dr_mp3 cannot open falls back
+to the platform decoder.
 
 ## License
 

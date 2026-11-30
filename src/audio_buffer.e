@@ -87,8 +87,8 @@ feature {NONE} -- Initialization
 			l_header: MANAGED_POINTER
 			l_chunk_id: STRING
 			l_chunk_size, l_audio_format, l_num_channels, l_bits: INTEGER
-			l_rate, l_data_size, l_pos: INTEGER
-			l_found_fmt, l_found_data: BOOLEAN
+			l_rate, l_data_size, l_pos, l_room: INTEGER
+			l_found_fmt, l_found_data, l_malformed: BOOLEAN
 		do
 			-- Initialize defaults
 			sample_rate := 44100
@@ -125,14 +125,27 @@ feature {NONE} -- Initialization
 							-- Parse chunks
 							l_pos := 12
 							from
-							until l_found_fmt and l_found_data or l_pos >= l_file.count - 8
+							until l_found_fmt and l_found_data or l_malformed or l_pos >= l_file.count - 8
 							loop
 								l_file.go (l_pos)
 								l_file.read_to_managed_pointer (l_header, 0, 8)
 								l_chunk_id := read_four_chars (l_header, 0)
 								l_chunk_size := l_header.read_integer_32_le (4)
+								l_room := l_file.count - l_pos - 8
+								if l_chunk_size < 0 or l_chunk_size > l_room then
+									if l_chunk_id.same_string ("data") then
+											-- Runs past the end: cut short, still being written, or a streamed
+											-- size of 0xFFFFFFFF. Keep the frames that are there.
+										l_chunk_size := l_room
+									else
+										last_error := "Malformed WAV: a chunk runs past the end of the file"
+										l_malformed := True
+									end
+								end
 
-								if l_chunk_id.same_string ("fmt ") then
+								if l_malformed then
+										-- `last_error' says why; the loop ends
+								elseif l_chunk_id.same_string ("fmt ") then
 									-- Format chunk
 									if l_chunk_size >= 16 then
 										l_file.read_to_managed_pointer (l_header, 0, 16)
@@ -166,6 +179,7 @@ feature {NONE} -- Initialization
 										l_file.read_to_managed_pointer (data, 0, l_data_size)
 										l_found_data := True
 										is_valid := True
+										last_error := ""
 									end
 									l_pos := l_pos + 8 + l_chunk_size
 								else
@@ -178,7 +192,9 @@ feature {NONE} -- Initialization
 								end
 							end
 
-							if not l_found_fmt then
+							if not last_error.is_empty then
+									-- Keep the reason already found (a malformed chunk, a format not supported)
+							elseif not l_found_fmt then
 								last_error := "No fmt chunk found"
 							elseif not l_found_data then
 								last_error := "No data chunk found"
@@ -190,6 +206,8 @@ feature {NONE} -- Initialization
 			end
 		ensure
 			error_set_on_failure: not is_valid implies not last_error.is_empty
+			no_error_on_success: is_valid implies last_error.is_empty
+			whole_frames_read: is_valid implies data.count >= frame_count * bytes_per_frame
 		end
 
 feature -- Access

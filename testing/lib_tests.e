@@ -827,6 +827,33 @@ feature -- Practice audio (1.2.0)
 			f.close
 		end
 
+	test_wav_buffer_with_bad_chunk_sizes_is_invalid_not_a_crash
+			-- A WAV still being written (its data size 0, the samples after it read as a chunk of size
+			-- -128) and one whose fmt chunk claims more than the file holds are not valid, with a reason,
+			-- and do not crash. A data chunk longer than the file (cut short, or a streamed size of
+			-- 0xFFFFFFFF) keeps the frames that are there.
+		local
+			l_payload: MANAGED_POINTER
+			l_buffer: AUDIO_BUFFER
+		do
+			create l_payload.make (64)
+			put_tag (l_payload, 0, "abcd")
+			l_payload.put_integer_32_le (-128, 4)
+			write_wav_file (scratch_path ("still_writing.wav"), 16, 0, l_payload)
+			create l_buffer.make_from_wav (scratch_path ("still_writing.wav"))
+			assert ("still being written: not valid", not l_buffer.is_valid)
+			assert ("with a reason", not l_buffer.last_error.is_empty)
+			write_wav_file (scratch_path ("huge_fmt.wav"), 0x7FFFFFF0, 64, l_payload)
+			create l_buffer.make_from_wav (scratch_path ("huge_fmt.wav"))
+			assert ("fmt past the end: not valid, with a reason", not l_buffer.is_valid and not l_buffer.last_error.is_empty)
+			write_wav_file (scratch_path ("cut_data.wav"), 16, 4000, l_payload)
+			create l_buffer.make_from_wav (scratch_path ("cut_data.wav"))
+			assert ("cut short: the 16 frames there " + l_buffer.frame_count.out, l_buffer.is_valid and l_buffer.frame_count = 16)
+			write_wav_file (scratch_path ("streamed.wav"), 16, -1, l_payload)
+			create l_buffer.make_from_wav (scratch_path ("streamed.wav"))
+			assert ("streamed size: the 16 frames there " + l_buffer.frame_count.out, l_buffer.is_valid and l_buffer.frame_count = 16)
+		end
+
 	test_play_position_advances_while_playing
 			-- A quiet tone of 0.5 seconds: the backend's own position starts
 			-- near zero, advances about as fast as the clock while playing,
@@ -1052,6 +1079,45 @@ feature {NONE} -- Practice audio helpers
 			l_file.open_write
 			l_file.put_string (a_text.to_string_8)
 			l_file.close
+		end
+
+	write_wav_file (a_path: READABLE_STRING_GENERAL; a_fmt_size, a_data_size: INTEGER; a_payload: MANAGED_POINTER)
+			-- A 16-bit stereo 44,100 Hz WAV at `a_path' whose RIFF size says 8, whose fmt chunk size says
+			-- `a_fmt_size' and data chunk size says `a_data_size', followed by `a_payload'.
+		local
+			l_head: MANAGED_POINTER
+			l_file: RAW_FILE
+		do
+			create l_head.make (44)
+			put_tag (l_head, 0, "RIFF")
+			l_head.put_integer_32_le (8, 4)
+			put_tag (l_head, 8, "WAVE")
+			put_tag (l_head, 12, "fmt ")
+			l_head.put_integer_32_le (a_fmt_size, 16)
+			l_head.put_integer_16_le (1, 20)
+			l_head.put_integer_16_le (2, 22)
+			l_head.put_integer_32_le (44100, 24)
+			l_head.put_integer_32_le (176400, 28)
+			l_head.put_integer_16_le (4, 32)
+			l_head.put_integer_16_le (16, 34)
+			put_tag (l_head, 36, "data")
+			l_head.put_integer_32_le (a_data_size, 40)
+			create l_file.make_with_name (a_path)
+			l_file.open_write
+			l_file.put_managed_pointer (l_head, 0, 44)
+			l_file.put_managed_pointer (a_payload, 0, a_payload.count)
+			l_file.close
+		end
+
+	put_tag (a_bytes: MANAGED_POINTER; a_at: INTEGER; a_tag: STRING_8)
+			-- `a_tag' as ASCII bytes into `a_bytes' at `a_at'.
+		local
+			i: INTEGER
+		do
+			from i := 1 until i > a_tag.count loop
+				a_bytes.put_natural_8 (a_tag [i].code.to_natural_8, a_at + i - 1)
+				i := i + 1
+			end
 		end
 
 	copy_file_head (a_from, a_to: READABLE_STRING_GENERAL; a_bytes: INTEGER)
